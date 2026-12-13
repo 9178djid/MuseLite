@@ -61,3 +61,5 @@ MuseLite/Assets.xcassets/      app icon
 
 Not affiliated with Meta. Muse, muse.ai and the icon are Meta's property.
 For personal use only — do not redistribute.
+
+<!-- patched build: safe-area + photo picker -->
