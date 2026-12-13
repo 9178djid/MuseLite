@@ -533,12 +533,14 @@ final class RootViewController: UIViewController {
         loadHome()
     }
 
-    /// Open the page's Settings dialog (usage/subscription card at its
-    /// top). muse.ai web settings has no bookmarkable URL -- it is a
-    /// dialog opened from the menu -- so drive the page UI: tap the
-    /// bottom-nav menu button, then tap the 设置/Settings row when it
-    /// appears. Purely additive clicks; if anything is not found the
-    /// user is simply left where they were, nothing is navigated away.
+    /// Open the page's usage view. muse.ai web settings has no
+    /// bookmarkable URL -- it is a dialog opened from the menu --
+    /// and the settings list itself has no usage card (verified on
+    /// device); usage sits one level deeper under 通用/General.
+    /// So drive the page UI in a chain: bottom-nav menu -> 设置 ->
+    /// 通用 -> usage/subscription row. Purely additive clicks; if
+    /// any step is not found the user is left on that layer,
+    /// nothing is navigated away.
     private func openUsageSettings() {
         let js = """
         (function(){
@@ -573,16 +575,46 @@ final class RootViewController: UIViewController {
             }
             return best;
           }
-          function settingsRow(){
-            return byText('设置')||byText('Settings');
-          }
-          function tapSettingsRow(){
-            var row=settingsRow();
-            if(row){tap(row.closest('a,button,[role="button"]')||row);
-              return true;}
+          function tapRow(texts){
+            for(var i=0;i<texts.length;i++){
+              var row=byText(texts[i]);
+              if(row){
+                tap(row.closest('a,button,[role="button"]')||row);
+                return true;
+              }
+            }
             return false;
           }
-          if(tapSettingsRow()){return 'already-open';}
+          // Poll for a row, tap it when it appears, then run next().
+          // Gives up silently after ~3s, leaving the user on
+          // whatever layer was reached -- never a dead end.
+          function pollTap(texts,next){
+            var tries=0;
+            var timer=setInterval(function(){
+              tries++;
+              if(tapRow(texts)){
+                clearInterval(timer);
+                if(next){setTimeout(next,350);}
+              }else if(tries>=20){
+                clearInterval(timer);
+              }
+            },150);
+          }
+          var usageTexts=['用量','订阅','额度','计划','Usage',
+            'Subscription','Plan','Credits','Billing'];
+          // Settings list has no usage card (verified on device):
+          // it is one level deeper, under 通用/General. Chain:
+          // 设置 -> 通用 -> usage/subscription row, so the user
+          // lands on the usage percentage directly.
+          function afterSettings(){
+            pollTap(['通用','General'],function(){
+              pollTap(usageTexts,null);
+            });
+          }
+          if(tapRow(['设置','Settings'])){
+            setTimeout(afterSettings,350);
+            return 'already-open';
+          }
           // Bottom tab bar: fixed/absolute, full-width, short, flush
           // with the viewport bottom, no text input inside. Its last
           // tappable item is the menu (≡) that opens the sheet holding
@@ -607,11 +639,7 @@ final class RootViewController: UIViewController {
           var menu=menuButton();
           if(!menu){return 'no-menu';}
           tap(menu.closest('a,button,[role="button"]')||menu);
-          var tries=0;
-          var timer=setInterval(function(){
-            tries++;
-            if(tapSettingsRow()||tries>=20){clearInterval(timer);}
-          },150);
+          pollTap(['设置','Settings'],afterSettings);
           return 'menu-tapped';
         })();
         """
