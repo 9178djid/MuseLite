@@ -69,6 +69,27 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: enterKey,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
+        // Partial text selection: muse.ai disables user-select, so long-press
+        // only offers whole-message copy. Re-enable selection on text elements,
+        // keeping interactive elements unselectable so taps still work.
+        let selectable = """
+        (function(){
+          if(document.getElementById('muselite-selectable')){return;}
+          var s=document.createElement('style');
+          s.id='muselite-selectable';
+          s.textContent=
+            'p,span,li,code,pre,blockquote,td,th,h1,h2,h3,h4,h5,h6,div{'
+            +'-webkit-user-select:text !important;user-select:text !important;'
+            +'-webkit-touch-callout:default !important;}'
+            +'button,input,textarea,select,a,[role="button"],nav,header,footer{'
+            +'-webkit-user-select:none !important;user-select:none !important;'
+            +'-webkit-touch-callout:none !important;}';
+          (document.head||document.documentElement).appendChild(s);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: selectable,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
         config.userContentController = controller
 
         webView = WKWebView(frame: .zero, configuration: config)
