@@ -69,16 +69,28 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: enterKey,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
-        // Partial text selection: muse.ai disables user-select, so long-press
-        // only offers whole-message copy. Re-enable selection on text
-        // elements, keeping interactive elements unselectable.
-        // Only contextmenu is swallowed on plain text, so the page's own
-        // long-press menu does not cover the native selection handles.
-        // Do NOT stop touchstart/pointerdown propagation: an earlier
-        // version did that for every non-interactive div/span, and it
-        // killed bottom-nav and sidebar taps (their rows are plain
-        // divs/spans with page-level handlers, not buttons/links).
-        // Navigation correctness beats fully suppressing the page menu.
+        // Partial text selection + no double long-press menu.
+        // muse.ai disables user-select, so long-press only offers
+        // whole-message copy; and its own long-press menu (reactions /
+        // 回复 / 复制 / 共享页面) pops up over the native selection
+        // handles, covering the system copy menu.
+        // Fix, scoped strictly to message bubbles:
+        //  1. CSS re-enables selection on text elements only.
+        //  2. Capture-phase pointerdown/touchstart inside a bubble
+        //     stopPropagation (never preventDefault), so the page's
+        //     long-press timer never starts, while native selection
+        //     and scrolling still work. Click is a separate event and
+        //     is untouched, so taps inside bubbles keep working.
+        //  3. Fallback: if the page menu still appears, hide it --
+        //     matched as a fixed/absolute overlay containing the
+        //     exact 回复/复制/共享页面 rows, never a static bubble.
+        // Bubble detection is deliberately conservative and chrome
+        // (bottom nav, sidebar drawer, header, composer, dialogs,
+        // menus, buttons, links, inputs) is excluded first: an
+        // earlier version stopped touch propagation for every plain
+        // div/span and killed bottom-nav/sidebar taps, whose rows
+        // are plain divs with page-level pointer handlers. Anything
+        // not positively identified as a bubble is left alone.
         let selectable = """
         (function(){
           if(document.getElementById('muselite-selectable')){return;}
@@ -94,18 +106,135 @@ final class RootViewController: UIViewController {
             +'-webkit-user-select:none !important;user-select:none !important;'
             +'-webkit-touch-callout:none !important;}';
           (document.head||document.documentElement).appendChild(s);
-          var interactive='a,button,input,textarea,select,label,img,video,'
+          var interactive='a,button,input,textarea,select,label,img,video,svg,'
             +'[role="button"],[role="link"],[role="menu"],[role="menuitem"],'
             +'[role="dialog"],[role="tab"],[role="listbox"],[role="option"],'
-            +'[tabindex],[contenteditable="true"],[contenteditable=""],'
-            +'nav,header,footer,aside';
+            +'[contenteditable="true"],[contenteditable=""]';
+          var chromeSel='nav,header,footer,aside,[role="navigation"],'
+            +'[role="banner"],[role="contentinfo"],[role="complementary"],'
+            +'[role="dialog"],[role="menu"],[role="tablist"]';
+          // App chrome by structure, whatever the markup: bottom tab
+          // bar / composer (short, full-width, flush with viewport
+          // bottom), top bar, sidebar drawer (tall, partial-width,
+          // flush left), and any fixed/sticky overlay that is not a
+          // full-screen app root.
+          function inChrome(el){
+            if(el.closest&&el.closest(chromeSel)){return true;}
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var n=el, depth=0;
+            while(n&&n!==document.body&&n!==document.documentElement&&depth<14){
+              var cs=getComputedStyle(n), r=n.getBoundingClientRect();
+              if(r.width>=vw*0.9&&r.height>=28&&r.height<=120
+                 &&Math.abs(r.bottom-vh)<=6){return true;}
+              if(r.width>=vw*0.9&&r.height>=28&&r.height<=120
+                 &&r.top<=6){return true;}
+              if(r.left<=6&&r.width>=vw*0.55&&r.width<=vw*0.93
+                 &&r.height>=vh*0.85){return true;}
+              if(cs.position==='fixed'
+                 &&!(r.width>=vw*0.98&&r.height>=vh*0.98)){return true;}
+              if(cs.position==='sticky'&&r.height<=160){return true;}
+              if(r.height<=200&&n.querySelector
+                 &&n.querySelector('textarea,input,[contenteditable="true"]')
+                 &&n!==el){return true;}
+              n=n.parentElement; depth++;
+            }
+            return false;
+          }
+          // Positive bubble identification only: a class/id/testid
+          // naming it a message, or a rounded, filled, static/
+          // relative box of bubble proportions holding text.
+          function bubbleOf(t){
+            if(!t||!t.closest||t===document.body){return null;}
+            if(t.closest(interactive)){return null;}
+            if(inChrome(t)){return null;}
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var el=t, depth=0;
+            while(el&&el!==document.body&&depth<10){
+              var cls='';
+              if(el.className){
+                cls=(typeof el.className==='string')?el.className
+                  :(el.className.baseVal||'');
+              }
+              var name=cls+' '+(el.id||'')+' '
+                +(el.getAttribute?(el.getAttribute('data-testid')||''):'')+' '
+                +(el.getAttribute?(el.getAttribute('data-role')||''):'');
+              if(/message|bubble|prose|markdown|chat[-_]?(item|turn|message)/i
+                   .test(name)){return el;}
+              var cs=getComputedStyle(el), r=el.getBoundingClientRect();
+              var radius=parseFloat(cs.borderTopLeftRadius)||0;
+              var bg=cs.backgroundColor;
+              var hasBg=bg&&bg!=='transparent'&&bg!=='rgba(0, 0, 0, 0)';
+              var text=(el.textContent||'').trim();
+              if(radius>=10&&hasBg&&text.length>=2
+                 &&r.width>=vw*0.12&&r.width<=vw*0.97
+                 &&r.height>=28&&r.height<=vh*0.75
+                 &&(cs.position==='static'||cs.position==='relative')
+                 &&el.querySelector('p,span,li,code,pre,blockquote,'
+                   +'h1,h2,h3,h4,h5,h6,td,th')
+                 &&!el.querySelector('textarea,input,[contenteditable="true"]')){
+                return el;
+              }
+              el=el.parentElement; depth++;
+            }
+            return null;
+          }
+          function onPress(e){
+            if(bubbleOf(e.target)){
+              e.stopPropagation();
+              e.stopImmediatePropagation();
+            }
+          }
+          document.addEventListener('pointerdown',onPress,true);
+          document.addEventListener('touchstart',onPress,
+            {capture:true,passive:true});
           document.addEventListener('contextmenu',function(e){
             var t=e.target;
             if(t&&t.closest&&t.closest(interactive)){return;}
+            if(inChrome(t)){return;}
             e.preventDefault();
             e.stopPropagation();
             e.stopImmediatePropagation();
           },true);
+          // Fallback menu hider. The page menu is an overlay card
+          // with exact-label rows; a message merely discussing
+          // 回复/复制/共享页面 is static and never matches.
+          var labelSets=[['回复','复制','共享页面'],
+                         ['Reply','Copy','Share page']];
+          function hasExactLabels(el,set){
+            var leaves=el.querySelectorAll('*'), found={};
+            for(var i=0;i<leaves.length;i++){
+              var txt=(leaves[i].textContent||'').trim();
+              if(set.indexOf(txt)>=0){found[txt]=true;}
+            }
+            return set.every(function(x){return found[x];});
+          }
+          function hidePageMenu(){
+            if(!document.body){return;}
+            var walker=document.createTreeWalker(
+              document.body,NodeFilter.SHOW_TEXT);
+            var node;
+            while((node=walker.nextNode())){
+              var txt=node.nodeValue||'';
+              if(txt.indexOf('共享页面')<0
+                 &&txt.indexOf('Share page')<0){continue;}
+              var el=node.parentElement, depth=0;
+              while(el&&el!==document.body&&depth<8){
+                var cs=getComputedStyle(el);
+                var r=el.getBoundingClientRect();
+                var overlay=cs.position==='fixed'
+                  ||cs.position==='absolute';
+                if(overlay&&r.width>0&&r.width<=window.innerWidth*0.95
+                   &&r.height>0&&r.height<=window.innerHeight*0.7
+                   &&labelSets.some(function(set){
+                       return hasExactLabels(el,set);})){
+                  el.style.setProperty('display','none','important');
+                  return;
+                }
+                el=el.parentElement; depth++;
+              }
+            }
+          }
+          setInterval(hidePageMenu,400);
         })();
         """
         controller.addUserScript(WKUserScript(source: selectable,
