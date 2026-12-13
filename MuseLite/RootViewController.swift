@@ -70,35 +70,35 @@ final class RootViewController: UIViewController {
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
         // Partial text selection: muse.ai disables user-select, so long-press
-        // only offers whole-message copy. Re-enable selection on text elements,
-        // keeping interactive elements unselectable so taps still work.
-        // The page's own long-press menu (reactions/reply/copy/share)
-        // pops up over the native selection handles, making
-        // drag-selection impossible. Swallowing contextmenu was not
-        // enough (verified on device): the menu is driven by a
-        // touch/pointer long-press timer in page JS. So on
-        // non-interactive text also stop touchstart/pointerdown from
-        // propagating in the capture phase, so the page timer never
-        // starts. No preventDefault: native selection, scrolling and
-        // tap/click generation are browser-native and keep working;
-        // links, buttons (incl. option cards), inputs, media and nav
-        // are exempt and keep their normal behaviour.
+        // only offers whole-message copy. Re-enable selection on text
+        // elements, keeping interactive elements unselectable.
+        // Only contextmenu is swallowed on plain text, so the page's own
+        // long-press menu does not cover the native selection handles.
+        // Do NOT stop touchstart/pointerdown propagation: an earlier
+        // version did that for every non-interactive div/span, and it
+        // killed bottom-nav and sidebar taps (their rows are plain
+        // divs/spans with page-level handlers, not buttons/links).
+        // Navigation correctness beats fully suppressing the page menu.
         let selectable = """
         (function(){
           if(document.getElementById('muselite-selectable')){return;}
           var s=document.createElement('style');
           s.id='muselite-selectable';
           s.textContent=
-            'p,span,li,code,pre,blockquote,td,th,h1,h2,h3,h4,h5,h6,div{'
+            'p,span,li,code,pre,blockquote,td,th,h1,h2,h3,h4,h5,h6{'
             +'-webkit-user-select:text !important;user-select:text !important;'
             +'-webkit-touch-callout:default !important;}'
-            +'button,input,textarea,select,a,[role="button"],nav,header,footer{'
+            +'button,input,textarea,select,a,[role="button"],[role="link"],'
+            +'[role="menu"],[role="menuitem"],[role="dialog"],[role="tab"],'
+            +'[role="listbox"],[role="option"],[tabindex],nav,header,footer,aside{'
             +'-webkit-user-select:none !important;user-select:none !important;'
             +'-webkit-touch-callout:none !important;}';
           (document.head||document.documentElement).appendChild(s);
           var interactive='a,button,input,textarea,select,label,img,video,'
-            +'[role="button"],[role="link"],[contenteditable="true"],'
-            +'[contenteditable=""],nav,header,footer';
+            +'[role="button"],[role="link"],[role="menu"],[role="menuitem"],'
+            +'[role="dialog"],[role="tab"],[role="listbox"],[role="option"],'
+            +'[tabindex],[contenteditable="true"],[contenteditable=""],'
+            +'nav,header,footer,aside';
           document.addEventListener('contextmenu',function(e){
             var t=e.target;
             if(t&&t.closest&&t.closest(interactive)){return;}
@@ -106,14 +106,6 @@ final class RootViewController: UIViewController {
             e.stopPropagation();
             e.stopImmediatePropagation();
           },true);
-          ['touchstart','pointerdown'].forEach(function(type){
-            document.addEventListener(type,function(e){
-              var t=e.target;
-              if(t&&t.closest&&t.closest(interactive)){return;}
-              e.stopPropagation();
-              e.stopImmediatePropagation();
-            },{capture:true,passive:true});
-          });
         })();
         """
         controller.addUserScript(WKUserScript(source: selectable,
@@ -267,6 +259,9 @@ final class RootViewController: UIViewController {
             setTimeout(function(){pending=false;update();},300);
           });
           obs.observe(document.documentElement,{childList:true,subtree:true});
+          // Safety net: never leave the nav hidden if a focus/resize
+          // event was missed when the keyboard went away.
+          setInterval(update,1000);
         })();
         """
         controller.addUserScript(WKUserScript(source: hideNav,
