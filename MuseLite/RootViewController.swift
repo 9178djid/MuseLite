@@ -435,7 +435,7 @@ extension RootViewController: WKUIDelegate {
                  runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping ([URL]?) -> Void) {
-        // Grok-style floating card menu instead of the system action sheet.
+        // Floating card menu instead of the system action sheet.
         let menu = AttachMenuView()
         menu.onSelect = { [weak self] choice in
             guard let self, let choice else { completionHandler(nil); return }
@@ -551,7 +551,7 @@ final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UIN
     }
 }
 
-/// Grok-style floating attach menu: translucent rounded card anchored
+/// Floating attach menu: translucent rounded card anchored
 /// above the bottom-left corner, circular icon + label rows.
 /// Tap outside to dismiss. Uses system materials for dark mode.
 final class AttachMenuView: UIView {
