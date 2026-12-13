@@ -90,6 +90,77 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: selectable,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
+        // Hide the bottom tab bar while the keyboard is up: it otherwise
+        // sits between the composer and the keyboard wasting space.
+        // No stable selector is known, so candidates are matched by
+        // structure: fixed/absolute, full-width, short, flush with the
+        // bottom of the viewport, several tappable children, and no
+        // text input inside (that would be the composer itself).
+        let hideNav = """
+        (function(){
+          var hidden=[];
+          function isEditable(el){
+            return el&&(el.tagName==='TEXTAREA'||el.tagName==='INPUT'
+              ||el.isContentEditable);
+          }
+          function candidates(){
+            var out=[], vh=window.innerHeight, vw=window.innerWidth;
+            var all=document.body?document.body.querySelectorAll('*'):[];
+            for(var i=0;i<all.length;i++){
+              var el=all[i], cs=getComputedStyle(el);
+              if(cs.position!=='fixed'&&cs.position!=='absolute'){continue;}
+              if(cs.display==='none'||cs.visibility==='hidden'){continue;}
+              var r=el.getBoundingClientRect();
+              if(r.height<36||r.height>96){continue;}
+              if(r.width<vw*0.8){continue;}
+              if(Math.abs(r.bottom-vh)>4){continue;}
+              if(el.querySelector('textarea,input,[contenteditable]')){continue;}
+              var taps=el.querySelectorAll('a,button,[role="button"],svg');
+              if(taps.length<3){continue;}
+              out.push(el);
+            }
+            return out;
+          }
+          function setHidden(on){
+            if(on){
+              candidates().forEach(function(el){
+                if(hidden.indexOf(el)<0){
+                  hidden.push(el);
+                  el.dataset.muselitePrevDisplay=el.style.display||'';
+                  el.style.setProperty('display','none','important');
+                }
+              });
+            }else{
+              hidden.forEach(function(el){
+                el.style.display=el.dataset.muselitePrevDisplay||'';
+                delete el.dataset.muselitePrevDisplay;
+              });
+              hidden=[];
+            }
+          }
+          function keyboardUp(){
+            if(isEditable(document.activeElement)){return true;}
+            var vv=window.visualViewport;
+            return !!(vv&&vv.height<window.innerHeight*0.75);
+          }
+          function update(){setHidden(keyboardUp());}
+          document.addEventListener('focusin',function(){setTimeout(update,50);},true);
+          document.addEventListener('focusout',function(){setTimeout(update,50);},true);
+          if(window.visualViewport){
+            window.visualViewport.addEventListener('resize',update);
+          }
+          window.addEventListener('resize',update);
+          var pending=false;
+          var obs=new MutationObserver(function(){
+            if(pending||!keyboardUp()){return;} pending=true;
+            setTimeout(function(){pending=false;update();},300);
+          });
+          obs.observe(document.documentElement,{childList:true,subtree:true});
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: hideNav,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
         config.userContentController = controller
 
         webView = WKWebView(frame: .zero, configuration: config)
