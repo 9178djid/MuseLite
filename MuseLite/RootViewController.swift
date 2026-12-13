@@ -10,6 +10,10 @@ import UniformTypeIdentifiers
 final class RootViewController: UIViewController {
 
     private static let homeURL = URL(string: "https://muse.ai/")!
+
+    fileprivate static func isMuseHost(_ host: String) -> Bool {
+        host == "muse.ai" || host.hasSuffix(".muse.ai")
+    }
     private static let safariUA = "Version/17.0 Mobile/15E148 Safari/604.1"
 
     private var webView: WKWebView!
@@ -693,17 +697,35 @@ extension RootViewController: WKNavigationDelegate {
             decisionHandler(.download); return
         }
         let host = (url.host ?? "").lowercased()
-        let isMuse = host == "muse.ai" || host.hasSuffix(".muse.ai")
+        let isMuse = Self.isMuseHost(host)
         let isAuthHelper = host.hasSuffix("facebook.com") || host.hasSuffix("fbcdn.net")
             || host.hasSuffix("instagram.com") || host.hasSuffix("apple.com")
             || host.hasSuffix("google.com") || host.hasSuffix("gstatic.com")
+        let sourceHost = (navigationAction.sourceFrame.request.url?.host ?? "").lowercased()
+        let sourceIsMuse = Self.isMuseHost(sourceHost)
 
         let scheme = (url.scheme ?? "").lowercased()
-        if scheme != "http" && scheme != "https" && scheme != "about" {
-            openExternally(url)
+        // Spaces/artifacts render in iframes that may use blob:/data: URLs
+        // or a non-muse.ai hosting domain. Never bounce those to Safari:
+        // cancelling here is what made every space show 无法加载此空间.
+        if scheme == "blob" || scheme == "data" || scheme == "about" {
+            decisionHandler(.allow); return
+        }
+        if scheme != "http" && scheme != "https" {
+            // tel:/mailto: etc. only leave the app on a real user tap;
+            // programmatic ones are dropped instead of hijacking the UI.
+            if navigationAction.navigationType == .linkActivated {
+                openExternally(url)
+            }
             decisionHandler(.cancel); return
         }
         if isMuse || isAuthHelper || navigationAction.targetFrame != nil {
+            decisionHandler(.allow); return
+        }
+        // New-window navigation to a non-muse host: only a user-tapped
+        // external link goes to Safari. Anything the muse.ai page itself
+        // opens programmatically (spaces, artifact hosts) stays in-app.
+        if sourceIsMuse && navigationAction.navigationType != .linkActivated {
             decisionHandler(.allow); return
         }
         openExternally(url)
@@ -805,9 +827,17 @@ extension RootViewController: WKUIDelegate {
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
             let host = (url.host ?? "").lowercased()
-            let isMuse = host == "muse.ai" || host.hasSuffix(".muse.ai")
+            let scheme = (url.scheme ?? "").lowercased()
+            let isMuse = Self.isMuseHost(host)
                 || host.hasSuffix("facebook.com") || host.hasSuffix("instagram.com")
-            if isMuse {
+            let sourceHost = (navigationAction.sourceFrame.request.url?.host ?? "").lowercased()
+            let sourceIsMuse = Self.isMuseHost(sourceHost)
+            // Spaces may window.open() a blob:/data: URL or an artifact
+            // hosting domain from the muse.ai page; load those in the
+            // current web view instead of dropping them into Safari.
+            // Only a user-tapped external http(s) link leaves the app.
+            if isMuse || scheme == "blob" || scheme == "data" || scheme == "about"
+                || (sourceIsMuse && navigationAction.navigationType != .linkActivated) {
                 webView.load(navigationAction.request)
             } else {
                 openExternally(url)
