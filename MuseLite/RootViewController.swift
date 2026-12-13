@@ -2,6 +2,7 @@ import UIKit
 import WebKit
 import SafariServices
 import AVFoundation
+import PhotosUI
 
 /// Full-screen WKWebView shell around https://muse.ai
 /// Persistent cookie store -> you log in once, session survives relaunch.
@@ -59,7 +60,7 @@ final class RootViewController: UIViewController {
 
         view.addSubview(webView)
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
@@ -298,12 +299,33 @@ extension RootViewController: WKUIDelegate {
                  runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping ([URL]?) -> Void) {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .image, .pdf])
-        picker.allowsMultipleSelection = parameters.allowsMultipleSelection
-        let delegate = DocumentPickerDelegate { urls in completionHandler(urls) }
-        objc_setAssociatedObject(picker, &documentPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        picker.delegate = delegate
-        present(picker, animated: true)
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "照片图库", style: .default) { [weak self] _ in
+            guard let self else { completionHandler(nil); return }
+            var config = PHPickerConfiguration(photoLibrary: .shared())
+            config.selectionLimit = parameters.allowsMultipleSelection ? 0 : 1
+            config.filter = .any(of: [.images, .videos])
+            let picker = PHPickerViewController(configuration: config)
+            let delegate = PhotoPickerDelegate { urls in completionHandler(urls) }
+            objc_setAssociatedObject(picker, &photoPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            picker.delegate = delegate
+            self.present(picker, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "浏览文件", style: .default) { [weak self] _ in
+            guard let self else { completionHandler(nil); return }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .image, .pdf])
+            picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+            let delegate = DocumentPickerDelegate { urls in completionHandler(urls) }
+            objc_setAssociatedObject(picker, &documentPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            picker.delegate = delegate
+            self.present(picker, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
     }
 }
 
@@ -323,5 +345,36 @@ final class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         completion(nil)
+    }
+}
+
+private var photoPickerKey: UInt8 = 0
+
+final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate {
+    private let completion: ([URL]?) -> Void
+    init(_ completion: @escaping ([URL]?) -> Void) { self.completion = completion }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard !results.isEmpty else { completion(nil); return }
+        let group = DispatchGroup()
+        var urls: [URL] = []
+        let lock = NSLock()
+        for result in results {
+            let provider = result.itemProvider
+            guard let typeId = provider.registeredTypeIdentifiers.first else { continue }
+            group.enter()
+            provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
+                defer { group.leave() }
+                guard let url else { return }
+                let dest = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                try? FileManager.default.copyItem(at: url, to: dest)
+                lock.lock(); urls.append(dest); lock.unlock()
+            }
+        }
+        group.notify(queue: .main) { [completion] in
+            completion(urls.isEmpty ? nil : urls)
+        }
     }
 }
