@@ -72,13 +72,17 @@ final class RootViewController: UIViewController {
         // Partial text selection: muse.ai disables user-select, so long-press
         // only offers whole-message copy. Re-enable selection on text elements,
         // keeping interactive elements unselectable so taps still work.
-        // The page's own long-press menu (reactions/reply/copy/share) is
-        // driven by contextmenu and pops up over the native selection
-        // handles, making drag-selection impossible. Swallow contextmenu
-        // in the capture phase on non-interactive text so the system
-        // selection + copy menu win; links, buttons, inputs, media and
-        // nav keep their normal long-press behaviour, and plain taps /
-        // scrolling are untouched (no touch handlers are intercepted).
+        // The page's own long-press menu (reactions/reply/copy/share)
+        // pops up over the native selection handles, making
+        // drag-selection impossible. Swallowing contextmenu was not
+        // enough (verified on device): the menu is driven by a
+        // touch/pointer long-press timer in page JS. So on
+        // non-interactive text also stop touchstart/pointerdown from
+        // propagating in the capture phase, so the page timer never
+        // starts. No preventDefault: native selection, scrolling and
+        // tap/click generation are browser-native and keep working;
+        // links, buttons (incl. option cards), inputs, media and nav
+        // are exempt and keep their normal behaviour.
         let selectable = """
         (function(){
           if(document.getElementById('muselite-selectable')){return;}
@@ -102,6 +106,14 @@ final class RootViewController: UIViewController {
             e.stopPropagation();
             e.stopImmediatePropagation();
           },true);
+          ['touchstart','pointerdown'].forEach(function(type){
+            document.addEventListener(type,function(e){
+              var t=e.target;
+              if(t&&t.closest&&t.closest(interactive)){return;}
+              e.stopPropagation();
+              e.stopImmediatePropagation();
+            },{capture:true,passive:true});
+          });
         })();
         """
         controller.addUserScript(WKUserScript(source: selectable,
@@ -113,12 +125,36 @@ final class RootViewController: UIViewController {
         // structure: fixed/absolute, full-width, short, flush with the
         // bottom of the viewport, several tappable children, and no
         // text input inside (that would be the composer itself).
+        // Hiding the bar alone left a blank strip: its outer wrapper
+        // still occupied height, the page kept bottom padding reserved
+        // for the bar, and the composer stayed parked above the gap.
+        // So also collapse the wrapper chain, trim that bottom
+        // padding/margin, and shift the composer down into the freed
+        // space; everything is recorded and restored when the
+        // keyboard goes away.
         let hideNav = """
         (function(){
-          var hidden=[];
+          var records=[];   // {el, prop, value, priority}
+          var applied=false;
           function isEditable(el){
             return el&&(el.tagName==='TEXTAREA'||el.tagName==='INPUT'
               ||el.isContentEditable);
+          }
+          function setStyle(el,prop,value){
+            for(var i=0;i<records.length;i++){
+              if(records[i].el===el&&records[i].prop===prop){return;}
+            }
+            records.push({el:el,prop:prop,
+              value:el.style.getPropertyValue(prop),
+              priority:el.style.getPropertyPriority(prop)});
+            el.style.setProperty(prop,value,'important');
+          }
+          function restoreAll(){
+            records.forEach(function(r){
+              if(r.value){r.el.style.setProperty(r.prop,r.value,r.priority);}
+              else{r.el.style.removeProperty(r.prop);}
+            });
+            records=[]; applied=false;
           }
           function candidates(){
             var out=[], vh=window.innerHeight, vw=window.innerWidth;
@@ -138,22 +174,80 @@ final class RootViewController: UIViewController {
             }
             return out;
           }
-          function setHidden(on){
-            if(on){
-              candidates().forEach(function(el){
-                if(hidden.indexOf(el)<0){
-                  hidden.push(el);
-                  el.dataset.muselitePrevDisplay=el.style.display||'';
-                  el.style.setProperty('display','none','important');
+          // Highest ancestor that is still just the tab-bar wrapper:
+          // flush with the viewport bottom, short, and containing no
+          // text input (so never the composer or the page itself).
+          function wrapperOf(el){
+            var vh=window.innerHeight, top=el;
+            var p=el.parentElement;
+            while(p&&p!==document.body&&p!==document.documentElement){
+              var r=p.getBoundingClientRect();
+              if(Math.abs(r.bottom-vh)>4||r.height>180){break;}
+              if(p.querySelector('textarea,input,[contenteditable]')){break;}
+              top=p; p=p.parentElement;
+            }
+            return top;
+          }
+          function collapse(){
+            var vh=window.innerHeight, vw=window.innerWidth, freed=0;
+            candidates().forEach(function(el){
+              var w=wrapperOf(el);
+              freed=Math.max(freed,w.getBoundingClientRect().height);
+              setStyle(w,'display','none');
+            });
+            if(!freed){return;}
+            applied=true;
+            // Trim bottom padding/margin the page reserved for the
+            // bar: ancestors of the focused input, plus body/main.
+            var trim=[];
+            var ae=document.activeElement;
+            if(isEditable(ae)){
+              var n=ae;
+              while(n&&n!==document.documentElement){trim.push(n);n=n.parentElement;}
+            }
+            [document.body,document.querySelector('main')].forEach(function(el){
+              if(el&&trim.indexOf(el)<0){trim.push(el);}
+            });
+            trim.forEach(function(el){
+              var cs=getComputedStyle(el);
+              ['padding-bottom','margin-bottom'].forEach(function(prop){
+                var v=parseFloat(cs.getPropertyValue(prop))||0;
+                if(v>=freed*0.8){
+                  setStyle(el,prop,Math.max(0,v-freed)+'px');
                 }
               });
-            }else{
-              hidden.forEach(function(el){
-                el.style.display=el.dataset.muselitePrevDisplay||'';
-                delete el.dataset.muselitePrevDisplay;
-              });
-              hidden=[];
+            });
+            // Shift the composer down into the freed space if it is
+            // parked exactly one bar-height above the viewport bottom.
+            if(isEditable(ae)){
+              var box=null, n2=ae;
+              while(n2&&n2!==document.body){
+                var r=n2.getBoundingClientRect();
+                var cs2=getComputedStyle(n2);
+                if(r.width>=vw*0.8&&r.height<=160
+                   &&Math.abs(r.bottom-(vh-freed))<=12
+                   &&(cs2.position==='fixed'||cs2.position==='absolute'
+                      ||cs2.position==='sticky')){
+                  box=n2; break;
+                }
+                n2=n2.parentElement;
+              }
+              if(box){
+                var csb=getComputedStyle(box);
+                var bottom=parseFloat(csb.bottom);
+                if(!isNaN(bottom)&&bottom>0){
+                  setStyle(box,'bottom',Math.max(0,bottom-freed)+'px');
+                }else{
+                  var t=csb.transform;
+                  setStyle(box,'transform',
+                    (t&&t!=='none'?t+' ':'')+'translateY('+freed+'px)');
+                }
+              }
             }
+          }
+          function setHidden(on){
+            if(on){if(!applied){collapse();}}
+            else if(applied||records.length){restoreAll();}
           }
           function keyboardUp(){
             if(isEditable(document.activeElement)){return true;}
