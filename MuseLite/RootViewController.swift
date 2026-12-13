@@ -568,7 +568,7 @@ final class AttachMenuView: UIView {
         addGestureRecognizer(tap)
 
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.layer.cornerRadius = 24
+        card.layer.cornerRadius = 28
         card.layer.cornerCurve = .continuous
         card.clipsToBounds = true
         card.layer.shadowColor = UIColor.black.cgColor
@@ -579,7 +579,7 @@ final class AttachMenuView: UIView {
 
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 2
+        stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -599,14 +599,14 @@ final class AttachMenuView: UIView {
     private func makeRow(icon: String, title: String, choice: Choice) -> UIControl {
         let row = UIControl()
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        row.heightAnchor.constraint(equalToConstant: 64).isActive = true
         row.layer.cornerRadius = 16
         row.layer.cornerCurve = .continuous
 
         let circle = UIView()
         circle.translatesAutoresizingMaskIntoConstraints = false
         circle.backgroundColor = .secondarySystemFill
-        circle.layer.cornerRadius = 22
+        circle.layer.cornerRadius = 24
         circle.isUserInteractionEnabled = false
         row.addSubview(circle)
 
@@ -619,7 +619,7 @@ final class AttachMenuView: UIView {
 
         let label = UILabel()
         label.text = title
-        label.font = .systemFont(ofSize: 18)
+        label.font = .systemFont(ofSize: 19)
         label.textColor = .label
         label.translatesAutoresizingMaskIntoConstraints = false
         label.isUserInteractionEnabled = false
@@ -628,8 +628,8 @@ final class AttachMenuView: UIView {
         NSLayoutConstraint.activate([
             circle.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
             circle.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            circle.widthAnchor.constraint(equalToConstant: 44),
-            circle.heightAnchor.constraint(equalToConstant: 44),
+            circle.widthAnchor.constraint(equalToConstant: 48),
+            circle.heightAnchor.constraint(equalToConstant: 48),
             imageView.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
             imageView.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
             imageView.widthAnchor.constraint(equalToConstant: 22),
@@ -653,7 +653,7 @@ final class AttachMenuView: UIView {
         NSLayoutConstraint.activate([
             card.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
             card.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -96),
-            card.widthAnchor.constraint(equalToConstant: 220)
+            card.widthAnchor.constraint(equalToConstant: 260)
         ])
         alpha = 0
         card.transform = CGAffineTransform(translationX: 0, y: 12).scaledBy(x: 0.96, y: 0.96)
