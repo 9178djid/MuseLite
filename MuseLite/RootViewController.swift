@@ -16,6 +16,8 @@ final class RootViewController: UIViewController {
     private let refreshControl = UIRefreshControl()
     private var progressObservation: NSKeyValueObservation?
     private var errorView: UIView?
+    private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var downloadObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -213,6 +215,9 @@ extension RootViewController: WKNavigationDelegate {
         guard let url = navigationAction.request.url else {
             decisionHandler(.allow); return
         }
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download); return
+        }
         let host = (url.host ?? "").lowercased()
         let isMuse = host == "muse.ai" || host.hasSuffix(".muse.ai")
         let isAuthHelper = host.hasSuffix("facebook.com") || host.hasSuffix("fbcdn.net")
@@ -229,6 +234,90 @@ extension RootViewController: WKNavigationDelegate {
         }
         openExternally(url)
         decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView,
+                 decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        // Files the web view cannot render (attachments etc.) become downloads.
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+    }
+
+    func webView(_ webView: WKWebView,
+                 navigationAction: WKNavigationAction,
+                 didBecome download: WKDownload) {
+        download.delegate = self
+        observeDownloadProgress(download)
+    }
+
+    func webView(_ webView: WKWebView,
+                 navigationResponse: WKNavigationResponse,
+                 didBecome download: WKDownload) {
+        download.delegate = self
+        observeDownloadProgress(download)
+    }
+
+    private func observeDownloadProgress(_ download: WKDownload) {
+        progressBar.isHidden = false
+        progressBar.setProgress(0, animated: false)
+        let key = ObjectIdentifier(download)
+        downloadObservations[key] = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+            DispatchQueue.main.async {
+                self?.progressBar.setProgress(Float(progress.fractionCompleted), animated: true)
+            }
+        }
+    }
+}
+
+// MARK: - WKDownloadDelegate
+
+extension RootViewController: WKDownloadDelegate {
+
+    func download(_ download: WKDownload,
+                  decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String,
+                  completionHandler: @escaping (URL?) -> Void) {
+        let name = (suggestedFilename as NSString).lastPathComponent
+        let filename = name.isEmpty ? "download" : name
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MuseLiteDownloads", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            completionHandler(nil)
+            return
+        }
+        let destination = dir.appendingPathComponent(filename)
+        downloadDestinations[ObjectIdentifier(download)] = destination
+        completionHandler(destination)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        downloadObservations[key]?.invalidate()
+        downloadObservations[key] = nil
+        progressBar.isHidden = true
+        guard let destination = downloadDestinations.removeValue(forKey: key) else { return }
+        let activity = UIActivityViewController(activityItems: [destination], applicationActivities: nil)
+        if let pop = activity.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
+        }
+        present(activity, animated: true)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        let key = ObjectIdentifier(download)
+        downloadObservations[key]?.invalidate()
+        downloadObservations[key] = nil
+        downloadDestinations[key] = nil
+        progressBar.isHidden = true
+        let alert = UIAlertController(title: "下载失败",
+                                      message: error.localizedDescription,
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
     }
 }
 

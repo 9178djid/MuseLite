@@ -4,11 +4,12 @@
 
 这*不是* Meta 官方 App 的修改版，而是一个独立的浏览器壳，加载的是 Muse 官方网页/PWA 版 https://muse.ai 。
 
-> 本仓库是 [QAQ60/MuseLite](https://github.com/QAQ60/MuseLite) 的 fork，修复了两个问题：
+> 本仓库是 [QAQ60/MuseLite](https://github.com/QAQ60/MuseLite) 的 fork，修复了三个问题：
 > 1. 顶栏被状态栏遮挡，左上角菜单按钮点不到（加了安全区边距）
 > 2. 输入框加号只能选文件、不能选相册照片（补上了照片选择器）
+> 3. 聊天附件点下去没反应、下载不了文件（接上了 WKWebView 下载处理：点附件直接下载，完成后弹出分享菜单，可存入「文件」App）
 >
-> 修复版 IPA 见 [Releases](../../releases) 里的 v1.0.1-fixed。
+> 修复版 IPA 见 [Releases](../../releases) 里的 v1.0.2-fixed（v1.0.1-fixed 含前两个修复）。
 
 ## 为什么做这个
 
@@ -44,6 +45,7 @@ GitHub Actions（`.github/workflows/build.yml`）在每次推送到 `main` 时�
 * OAuth 弹窗（Facebook / Instagram 登录）在 App 内处理
 * 麦克风 / 相机 / 相册权限已接好，语音模式和发附件都能用
 * 下拉刷新、加载进度条、离线重试页面
+* 附件下载：点聊天里的文件直接下载，进度条显示进度，完成后弹出分享菜单存入「文件」
 * 外部链接用 SFSafariViewController 打开
 
 ## 文件结构
