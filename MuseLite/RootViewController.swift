@@ -3,6 +3,7 @@ import WebKit
 import SafariServices
 import AVFoundation
 import PhotosUI
+import UniformTypeIdentifiers
 
 /// Full-screen WKWebView shell around https://muse.ai
 /// Persistent cookie store -> you log in once, session survives relaunch.
@@ -886,7 +887,12 @@ extension RootViewController: WKUIDelegate {
                 picker.delegate = delegate
                 self.present(picker, animated: true)
             case .files:
-                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .image, .pdf])
+                // .data covers every file type (incl. .py and other
+                // source/text files that .item left greyed out), and
+                // asCopy hands us a copy inside our own container
+                // instead of a security-scoped in-place URL that
+                // WKWebView cannot read.
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
                 picker.allowsMultipleSelection = parameters.allowsMultipleSelection
                 let delegate = DocumentPickerDelegate { urls in completionHandler(urls) }
                 objc_setAssociatedObject(picker, &documentPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
@@ -912,11 +918,26 @@ final class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
     init(_ completion: @escaping ([URL]?) -> Void) { self.completion = completion }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        var secured: [URL] = []
+        // Copy into our temporary directory (same as the photo
+        // picker) so WKWebView gets plain file URLs it can read;
+        // passing security-scoped URLs through left uploads
+        // silently failing after tapping Open.
+        var copies: [URL] = []
         for url in urls {
-            if url.startAccessingSecurityScopedResource() { secured.append(url) }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+            do {
+                try FileManager.default.copyItem(at: url, to: dest)
+                copies.append(dest)
+            } catch {
+                // Fall back to the picked URL itself rather than
+                // dropping the file entirely.
+                copies.append(url)
+            }
         }
-        completion(secured.isEmpty ? nil : secured)
+        completion(copies.isEmpty ? nil : copies)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
