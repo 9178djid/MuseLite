@@ -43,6 +43,32 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: meta,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
+        // Keyboard return key shows "发送" (send) instead of "换行" (newline).
+        // Label only: enterkeyhint attribute, no key handling changes.
+        let enterKey = """
+        (function(){
+          var sel='textarea,[contenteditable="true"],[contenteditable=""],input[type="text"],input[type="search"]';
+          function apply(root){
+            if(root.querySelectorAll){root.querySelectorAll(sel).forEach(function(el){
+              if(el.getAttribute('enterkeyhint')!=='send'){el.setAttribute('enterkeyhint','send');}
+            });}
+          }
+          apply(document);
+          var pending=false;
+          var obs=new MutationObserver(function(){
+            if(pending){return;} pending=true;
+            setTimeout(function(){pending=false;apply(document);},300);
+          });
+          obs.observe(document.documentElement,{childList:true,subtree:true});
+          document.addEventListener('focusin',function(e){
+            var t=e.target;
+            if(t&&t.matches&&t.matches(sel)){t.setAttribute('enterkeyhint','send');}
+          },true);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: enterKey,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
         config.userContentController = controller
 
         webView = WKWebView(frame: .zero, configuration: config)
