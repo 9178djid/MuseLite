@@ -554,7 +554,7 @@ final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UIN
 /// Floating attach menu: translucent rounded card anchored
 /// above the bottom-left corner, circular icon + label rows.
 /// Tap outside to dismiss. Uses system materials for dark mode.
-final class AttachMenuView: UIView {
+final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
     enum Choice { case camera, photos, files }
     var onSelect: ((Choice?) -> Void)?
@@ -564,7 +564,13 @@ final class AttachMenuView: UIView {
     init() {
         super.init(frame: .zero)
         backgroundColor = UIColor.black.withAlphaComponent(0.08)
+        // Dismiss on background tap only. Without the delegate filter this
+        // recognizer also receives taps on the card rows and (with the
+        // default cancelsTouchesInView) swallows their touchUpInside,
+        // so the rows look dead and no picker ever opens.
         let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped))
+        tap.delegate = self
+        tap.cancelsTouchesInView = false
         addGestureRecognizer(tap)
 
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -664,6 +670,13 @@ final class AttachMenuView: UIView {
     }
 
     @objc private func backgroundTapped() { finish(nil) }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        // Only taps landing directly on the dimmed background dismiss;
+        // taps on the card (and its rows) must reach the row controls.
+        touch.view === self
+    }
 
     private func finish(_ choice: Choice?) {
         let callback = onSelect
