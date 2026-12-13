@@ -72,6 +72,13 @@ final class RootViewController: UIViewController {
         // Partial text selection: muse.ai disables user-select, so long-press
         // only offers whole-message copy. Re-enable selection on text elements,
         // keeping interactive elements unselectable so taps still work.
+        // The page's own long-press menu (reactions/reply/copy/share) is
+        // driven by contextmenu and pops up over the native selection
+        // handles, making drag-selection impossible. Swallow contextmenu
+        // in the capture phase on non-interactive text so the system
+        // selection + copy menu win; links, buttons, inputs, media and
+        // nav keep their normal long-press behaviour, and plain taps /
+        // scrolling are untouched (no touch handlers are intercepted).
         let selectable = """
         (function(){
           if(document.getElementById('muselite-selectable')){return;}
@@ -85,6 +92,16 @@ final class RootViewController: UIViewController {
             +'-webkit-user-select:none !important;user-select:none !important;'
             +'-webkit-touch-callout:none !important;}';
           (document.head||document.documentElement).appendChild(s);
+          var interactive='a,button,input,textarea,select,label,img,video,'
+            +'[role="button"],[role="link"],[contenteditable="true"],'
+            +'[contenteditable=""],nav,header,footer';
+          document.addEventListener('contextmenu',function(e){
+            var t=e.target;
+            if(t&&t.closest&&t.closest(interactive)){return;}
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+          },true);
         })();
         """
         controller.addUserScript(WKUserScript(source: selectable,
