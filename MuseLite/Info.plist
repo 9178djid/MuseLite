@@ -50,13 +50,13 @@
 	<key>UIUserInterfaceStyle</key>
 	<string>Automatic</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Voice mode needs the microphone to talk to your Muse.</string>
+	<string>语音模式需要使用麦克风与 Muse 对话。</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Attach a photo or use voice mode with your camera.</string>
+	<string>拍照发送给 Muse，或在语音模式中使用摄像头。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Attach a photo to share with your Muse.</string>
+	<string>选择照片发送给 Muse。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save images from your Muse conversation.</string>
+	<string>保存 Muse 对话中的图片。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

@@ -435,33 +435,40 @@ extension RootViewController: WKUIDelegate {
                  runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping ([URL]?) -> Void) {
-        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "照片图库", style: .default) { [weak self] _ in
-            guard let self else { completionHandler(nil); return }
-            var config = PHPickerConfiguration(photoLibrary: .shared())
-            config.selectionLimit = parameters.allowsMultipleSelection ? 0 : 1
-            config.filter = .any(of: [.images, .videos])
-            let picker = PHPickerViewController(configuration: config)
-            let delegate = PhotoPickerDelegate { urls in completionHandler(urls) }
-            objc_setAssociatedObject(picker, &photoPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            picker.delegate = delegate
-            self.present(picker, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "浏览文件", style: .default) { [weak self] _ in
-            guard let self else { completionHandler(nil); return }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .image, .pdf])
-            picker.allowsMultipleSelection = parameters.allowsMultipleSelection
-            let delegate = DocumentPickerDelegate { urls in completionHandler(urls) }
-            objc_setAssociatedObject(picker, &documentPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            picker.delegate = delegate
-            self.present(picker, animated: true)
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = view
-            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
+        // Grok-style floating card menu instead of the system action sheet.
+        let menu = AttachMenuView()
+        menu.onSelect = { [weak self] choice in
+            guard let self, let choice else { completionHandler(nil); return }
+            switch choice {
+            case .camera:
+                guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                    completionHandler(nil); return
+                }
+                let picker = UIImagePickerController()
+                picker.sourceType = .camera
+                let delegate = CameraPickerDelegate { urls in completionHandler(urls) }
+                objc_setAssociatedObject(picker, &cameraPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                picker.delegate = delegate
+                self.present(picker, animated: true)
+            case .photos:
+                var config = PHPickerConfiguration(photoLibrary: .shared())
+                config.selectionLimit = parameters.allowsMultipleSelection ? 0 : 1
+                config.filter = .any(of: [.images, .videos])
+                let picker = PHPickerViewController(configuration: config)
+                let delegate = PhotoPickerDelegate { urls in completionHandler(urls) }
+                objc_setAssociatedObject(picker, &photoPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                picker.delegate = delegate
+                self.present(picker, animated: true)
+            case .files:
+                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item, .image, .pdf])
+                picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+                let delegate = DocumentPickerDelegate { urls in completionHandler(urls) }
+                objc_setAssociatedObject(picker, &documentPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+                picker.delegate = delegate
+                self.present(picker, animated: true)
+            }
         }
-        present(sheet, animated: true)
+        menu.show(in: view)
     }
 }
 
@@ -511,6 +518,159 @@ final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate {
         }
         group.notify(queue: .main) { [completion] in
             completion(urls.isEmpty ? nil : urls)
+        }
+    }
+}
+
+private var cameraPickerKey: UInt8 = 0
+
+final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private let completion: ([URL]?) -> Void
+    init(_ completion: @escaping ([URL]?) -> Void) { self.completion = completion }
+
+    func imagePickerController(_ picker: UIImagePickerController,
+                               didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        picker.dismiss(animated: true)
+        guard let image = info[.originalImage] as? UIImage,
+              let data = image.jpegData(compressionQuality: 0.9) else {
+            completion(nil); return
+        }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IMG_" + UUID().uuidString + ".jpg")
+        do {
+            try data.write(to: dest)
+            completion([dest])
+        } catch {
+            completion(nil)
+        }
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true)
+        completion(nil)
+    }
+}
+
+/// Grok-style floating attach menu: translucent rounded card anchored
+/// above the bottom-left corner, circular icon + label rows.
+/// Tap outside to dismiss. Uses system materials for dark mode.
+final class AttachMenuView: UIView {
+
+    enum Choice { case camera, photos, files }
+    var onSelect: ((Choice?) -> Void)?
+
+    private let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+
+    init() {
+        super.init(frame: .zero)
+        backgroundColor = UIColor.black.withAlphaComponent(0.08)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(backgroundTapped))
+        addGestureRecognizer(tap)
+
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.layer.cornerRadius = 24
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.12
+        card.layer.shadowRadius = 24
+        card.layer.shadowOffset = CGSize(width: 0, height: 8)
+        addSubview(card)
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -10)
+        ])
+
+        stack.addArrangedSubview(makeRow(icon: "camera", title: "摄像头", choice: .camera))
+        stack.addArrangedSubview(makeRow(icon: "photo.on.rectangle", title: "照片", choice: .photos))
+        stack.addArrangedSubview(makeRow(icon: "doc", title: "文件", choice: .files))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func makeRow(icon: String, title: String, choice: Choice) -> UIControl {
+        let row = UIControl()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        row.layer.cornerRadius = 16
+        row.layer.cornerCurve = .continuous
+
+        let circle = UIView()
+        circle.translatesAutoresizingMaskIntoConstraints = false
+        circle.backgroundColor = .secondarySystemFill
+        circle.layer.cornerRadius = 22
+        circle.isUserInteractionEnabled = false
+        row.addSubview(circle)
+
+        let imageView = UIImageView(image: UIImage(systemName: icon))
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.tintColor = .label
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = false
+        circle.addSubview(imageView)
+
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 18)
+        label.textColor = .label
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.isUserInteractionEnabled = false
+        row.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            circle.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
+            circle.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            circle.widthAnchor.constraint(equalToConstant: 44),
+            circle.heightAnchor.constraint(equalToConstant: 44),
+            imageView.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
+            imageView.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
+            imageView.widthAnchor.constraint(equalToConstant: 22),
+            imageView.heightAnchor.constraint(equalToConstant: 22),
+            label.leadingAnchor.constraint(equalTo: circle.trailingAnchor, constant: 14),
+            label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor, constant: -16)
+        ])
+
+        row.addAction(UIAction { [weak self] _ in self?.finish(choice) }, for: .touchUpInside)
+        row.addAction(UIAction { _ in row.backgroundColor = .tertiarySystemFill }, for: .touchDown)
+        row.addAction(UIAction { _ in row.backgroundColor = .clear },
+                      for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        return row
+    }
+
+    func show(in parent: UIView) {
+        frame = parent.bounds
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        parent.addSubview(self)
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            card.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -96),
+            card.widthAnchor.constraint(equalToConstant: 220)
+        ])
+        alpha = 0
+        card.transform = CGAffineTransform(translationX: 0, y: 12).scaledBy(x: 0.96, y: 0.96)
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+            self.alpha = 1
+            self.card.transform = .identity
+        }
+    }
+
+    @objc private func backgroundTapped() { finish(nil) }
+
+    private func finish(_ choice: Choice?) {
+        let callback = onSelect
+        onSelect = nil
+        UIView.animate(withDuration: 0.18, animations: { self.alpha = 0 }) { _ in
+            self.removeFromSuperview()
+            callback?(choice)
         }
     }
 }
