@@ -245,8 +245,14 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: selectable,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
-        // Hide the bottom tab bar while the keyboard is up: it otherwise
-        // sits between the composer and the keyboard wasting space.
+        // Hide the bottom tab bar while the keyboard is up or a space
+        // (web artifact) is open. With the keyboard it otherwise sits
+        // between the composer and the keyboard wasting space; with a
+        // space open it overlays the space's own bottom action bar
+        // (every space, not just ones patched individually), because
+        // the space frame extends behind the tab bar. The space has
+        // its own header close button, so the tab bar is redundant
+        // while it is open and comes back when it closes.
         // No stable selector is known, so candidates are matched by
         // structure: fixed/absolute, full-width, short, flush with the
         // bottom of the viewport, several tappable children, and no
@@ -380,7 +386,40 @@ final class RootViewController: UIViewController {
             var vv=window.visualViewport;
             return !!(vv&&vv.height<window.innerHeight*0.75);
           }
-          function update(){setHidden(keyboardUp());}
+          // A space open in the shell: a near-full-width frame (the
+          // artifact iframe) covering most of the viewport height
+          // under the shell header, or a large modal/dialog overlay
+          // holding one. Deliberately structural, like candidates():
+          // chat embeds and inline previews are far shorter, the
+          // sidebar drawer is partial-width, and dialogs that do
+          // match (settings, image viewer) also want the tab bar
+          // gone while they cover the screen. URL is only a bonus
+          // signal, never required.
+          function spaceOpen(){
+            var path=location.pathname||'';
+            if(/\\/(spaces?|artifacts?)(\\/|$)/i.test(path)){return true;}
+            var vw=window.innerWidth, vh=window.innerHeight;
+            function big(el){
+              var cs=getComputedStyle(el);
+              if(cs.display==='none'||cs.visibility==='hidden'){return false;}
+              var r=el.getBoundingClientRect();
+              return r.width>=vw*0.88&&r.height>=vh*0.45
+                &&r.top<=vh*0.35&&r.bottom>=vh*0.72;
+            }
+            var frames=document.querySelectorAll('iframe');
+            for(var i=0;i<frames.length;i++){
+              if(big(frames[i])){return true;}
+            }
+            var overlays=document.querySelectorAll(
+              '[role="dialog"],[aria-modal="true"],'
+              +'[data-testid*="artifact" i],[data-testid*="space" i]');
+            for(var j=0;j<overlays.length;j++){
+              if(big(overlays[j])
+                 &&overlays[j].querySelector('iframe')){return true;}
+            }
+            return false;
+          }
+          function update(){setHidden(keyboardUp()||spaceOpen());}
           document.addEventListener('focusin',function(){setTimeout(update,50);},true);
           document.addEventListener('focusout',function(){setTimeout(update,50);},true);
           if(window.visualViewport){
@@ -389,12 +428,20 @@ final class RootViewController: UIViewController {
           window.addEventListener('resize',update);
           var pending=false;
           var obs=new MutationObserver(function(){
-            if(pending||!keyboardUp()){return;} pending=true;
+            if(pending){return;} pending=true;
             setTimeout(function(){pending=false;update();},300);
           });
           obs.observe(document.documentElement,{childList:true,subtree:true});
+          // A large inline embed can scroll in/out of the spaceOpen
+          // geometry without any DOM change; re-check on scroll.
+          var scrollPending=false;
+          document.addEventListener('scroll',function(){
+            if(scrollPending){return;} scrollPending=true;
+            setTimeout(function(){scrollPending=false;update();},300);
+          },true);
           // Safety net: never leave the nav hidden if a focus/resize
-          // event was missed when the keyboard went away.
+          // event was missed when the keyboard went away or the
+          // space closed.
           setInterval(update,1000);
         })();
         """
