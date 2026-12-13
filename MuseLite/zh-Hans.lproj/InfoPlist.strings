@@ -1,0 +1,6 @@
+"CFBundleDisplayName" = "Muse";
+"CFBundleName" = "Muse";
+"NSMicrophoneUsageDescription" = "语音模式需要使用麦克风与 Muse 对话。";
+"NSCameraUsageDescription" = "拍照发送给 Muse，或在语音模式中使用摄像头。";
+"NSPhotoLibraryUsageDescription" = "选择照片发送给 Muse。";
+"NSPhotoLibraryAddUsageDescription" = "保存 Muse 对话中的图片。";

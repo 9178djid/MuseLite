@@ -4,7 +4,7 @@
 
 这*不是* Meta 官方 App 的修改版，而是一个独立的浏览器壳，加载的是 Muse 官方网页/PWA 版 https://muse.ai 。
 
-> 本仓库是 [QAQ60/MuseLite](https://github.com/QAQ60/MuseLite) 的 fork，修复了十一个问题：
+> 本仓库是 [QAQ60/MuseLite](https://github.com/QAQ60/MuseLite) 的 fork，修复了十二个问题：
 > 1. 顶栏被状态栏遮挡，左上角菜单按钮点不到（加了安全区边距）
 > 2. 输入框加号只能选文件、不能选相册照片（补上了照片选择器）
 > 3. 聊天附件点下去没反应、下载不了文件（接上了 WKWebView 下载处理：点附件直接下载，完成后弹出分享菜单，可存入「文件」App）
@@ -17,6 +17,7 @@
 > 9. 1.0.4 长按抑制误伤导航：底部导航和侧边栏点了没反应、回不去（已撤掉触摸事件拦截，只保留文本选取和 contextmenu 拦截；隐藏导航加了定时恢复检查，不会残留隐藏）
 > 10. 摇一摇会弹出系统「Undo 键入」弹窗（原生层关闭 shake-to-edit 并吞掉摇晃事件）
 > 11. 网页版看剩余额度要自己翻设置、入口藏得深（加号菜单加第四行「额度」，点开直达设置里的订阅/用量卡；网页设置是弹窗没有独立网址，靠自动点开页面自己的菜单实现）
+> 12. 系统复制菜单是英文（Copy/Look Up/Translate），App 没声明中文语言（Info.plist 开发区域改 zh-Hans、声明 zh-Hans/en 本地化，并补 zh-Hans.lproj，系统菜单跟随中文）
 >
 > 修复版 IPA 见 [Releases](../../releases) 里的 v1.0.5-fixed（v1.0.1-fixed 含前两个修复）。
 
