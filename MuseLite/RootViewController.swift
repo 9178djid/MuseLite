@@ -318,6 +318,13 @@ final class RootViewController: UIViewController {
             name: UIResponder.keyboardWillShowNotification, object: nil)
     }
 
+    // Belt and braces with applicationSupportsShakeToEdit = false:
+    // swallow shake motion events instead of forwarding them.
+    override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        if motion == .motionShake { return }
+        super.motionEnded(motion, with: event)
+    }
+
     // MARK: - Actions
 
     private func loadHome() {
