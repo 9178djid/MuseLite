@@ -404,6 +404,91 @@ final class RootViewController: UIViewController {
         loadHome()
     }
 
+    /// Open the page's Settings dialog (usage/subscription card at its
+    /// top). muse.ai web settings has no bookmarkable URL -- it is a
+    /// dialog opened from the menu -- so drive the page UI: tap the
+    /// bottom-nav menu button, then tap the 设置/Settings row when it
+    /// appears. Purely additive clicks; if anything is not found the
+    /// user is simply left where they were, nothing is navigated away.
+    private func openUsageSettings() {
+        let js = """
+        (function(){
+          if(document.activeElement&&document.activeElement.blur){
+            document.activeElement.blur();
+          }
+          function visible(el){
+            var r=el.getBoundingClientRect(), cs=getComputedStyle(el);
+            return r.width>0&&r.height>0&&cs.display!=='none'
+              &&cs.visibility!=='hidden';
+          }
+          function tap(el){
+            var r=el.getBoundingClientRect();
+            var x=r.left+r.width/2, y=r.top+r.height/2;
+            ['pointerdown','mousedown','pointerup','mouseup','click']
+              .forEach(function(type){
+                el.dispatchEvent(new MouseEvent(type,{
+                  bubbles:true,cancelable:true,clientX:x,clientY:y}));
+              });
+          }
+          // Smallest visible element whose own text is exactly `text`.
+          function byText(text){
+            var best=null, bestArea=Infinity;
+            var all=document.body.querySelectorAll('*');
+            for(var i=0;i<all.length;i++){
+              var el=all[i];
+              if(el.children.length>2){continue;}
+              if((el.textContent||'').trim()!==text){continue;}
+              if(!visible(el)){continue;}
+              var r=el.getBoundingClientRect(), area=r.width*r.height;
+              if(area<bestArea){bestArea=area;best=el;}
+            }
+            return best;
+          }
+          function settingsRow(){
+            return byText('设置')||byText('Settings');
+          }
+          function tapSettingsRow(){
+            var row=settingsRow();
+            if(row){tap(row.closest('a,button,[role="button"]')||row);
+              return true;}
+            return false;
+          }
+          if(tapSettingsRow()){return 'already-open';}
+          // Bottom tab bar: fixed/absolute, full-width, short, flush
+          // with the viewport bottom, no text input inside. Its last
+          // tappable item is the menu (≡) that opens the sheet holding
+          // 设置. Same structural match as the keyboard-hide script.
+          function menuButton(){
+            var vh=window.innerHeight, vw=window.innerWidth, found=null;
+            var all=document.body.querySelectorAll('*');
+            for(var i=0;i<all.length;i++){
+              var el=all[i], cs=getComputedStyle(el);
+              if(cs.position!=='fixed'&&cs.position!=='absolute'){continue;}
+              if(!visible(el)){continue;}
+              var r=el.getBoundingClientRect();
+              if(r.height<36||r.height>96||r.width<vw*0.8){continue;}
+              if(Math.abs(r.bottom-vh)>4){continue;}
+              if(el.querySelector('textarea,input,[contenteditable]')){continue;}
+              var taps=el.querySelectorAll('a,button,[role="button"],svg');
+              if(taps.length<3){continue;}
+              found=taps[taps.length-1];
+            }
+            return found;
+          }
+          var menu=menuButton();
+          if(!menu){return 'no-menu';}
+          tap(menu.closest('a,button,[role="button"]')||menu);
+          var tries=0;
+          var timer=setInterval(function(){
+            tries++;
+            if(tapSettingsRow()||tries>=20){clearInterval(timer);}
+          },150);
+          return 'menu-tapped';
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
     private func openExternally(_ url: URL) {
         let scheme = (url.scheme ?? "").lowercased()
         if scheme == "http" || scheme == "https" {
@@ -650,6 +735,13 @@ extension RootViewController: WKUIDelegate {
                 objc_setAssociatedObject(picker, &documentPickerKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
                 picker.delegate = delegate
                 self.present(picker, animated: true)
+            case .quota:
+                // Not a file pick: cancel the open panel, then open the
+                // page's own Settings (usage/subscription card lives
+                // there). Web settings is a dialog, not a URL, so this
+                // drives the page UI instead of navigating.
+                completionHandler(nil)
+                self.openUsageSettings()
             }
         }
         menu.show(in: view)
@@ -740,7 +832,7 @@ final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UIN
 /// Tap outside to dismiss. Uses system materials for dark mode.
 final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
-    enum Choice { case camera, photos, files }
+    enum Choice { case camera, photos, files, quota }
     var onSelect: ((Choice?) -> Void)?
 
     private let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
@@ -782,6 +874,7 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         stack.addArrangedSubview(makeRow(icon: "camera", title: "摄像头", choice: .camera))
         stack.addArrangedSubview(makeRow(icon: "photo.on.rectangle", title: "照片", choice: .photos))
         stack.addArrangedSubview(makeRow(icon: "doc", title: "文件", choice: .files))
+        stack.addArrangedSubview(makeRow(icon: "gauge.with.dots.needle.50percent", title: "额度", choice: .quota))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
