@@ -34,14 +34,71 @@ final class RootViewController: UIViewController {
     private var lastStuckReloadAt = Date.distantPast
     private var probeGeneration = 0
     private var pendingDraft: String?
+    // Native launch overlay: muse.ai takes ~2s to first paint on
+    // cold start, which used to be a blank white screen. Shown
+    // instantly, removed on first paint / didFinish. One-shot
+    // failsafe only -- no polling, per the v1.1.0 heat fix.
+    private var launchOverlay: UIView?
+    private var launchFailsafe: DispatchWorkItem?
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(white: 0.99, alpha: 1)
+        view.backgroundColor = .systemBackground
         configureWebView()
+        // Start the load before any chrome/recovery setup so the
+        // network round trip overlaps it instead of waiting on it.
+        loadHome()
         configureChrome()
         configureRecovery()
-        loadHome()
+        showLaunchOverlay()
+    }
+
+    private func showLaunchOverlay() {
+        let overlay = UIView()
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.backgroundColor = .systemBackground
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = "Muse"
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
+        label.textColor = .secondaryLabel
+        overlay.addSubview(spinner)
+        overlay.addSubview(label)
+        view.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(equalTo: view.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: overlay.centerYAnchor, constant: -18),
+            label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            label.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12)
+        ])
+        launchOverlay = overlay
+        // One-shot failsafe: never trap the user behind the overlay
+        // if navigation events never arrive (offline, hung load --
+        // the native error view / page error screen takes over).
+        let failsafe = DispatchWorkItem { [weak self] in
+            self?.hideLaunchOverlay()
+        }
+        launchFailsafe = failsafe
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: failsafe)
+    }
+
+    private func hideLaunchOverlay() {
+        launchFailsafe?.cancel()
+        launchFailsafe = nil
+        guard let overlay = launchOverlay else { return }
+        launchOverlay = nil
+        UIView.animate(withDuration: 0.2, animations: {
+            overlay.alpha = 0
+        }, completion: { _ in
+            overlay.removeFromSuperview()
+        })
     }
 
     // MARK: - Setup
@@ -55,10 +112,13 @@ final class RootViewController: UIViewController {
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let controller = WKUserContentController()
-        // maximum-scale must stay > 1: at 1 it locks out pinch zoom
-        // entirely, so image previews could not be magnified at all.
+        // Viewport zoom stays locked (maximum-scale=1): with 5 the
+        // whole chat page pinch-zoomed, not just image previews
+        // (v1.1.2 regression). Image zoom is handled by the image
+        // viewer's own touch handlers transforming the <img>, which
+        // works with the viewport locked and only inside the viewer.
         let meta = "var m=document.querySelector('meta[name=viewport]');"
-            + "if(m){m.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover');}"
+            + "if(m){m.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');}"
         controller.addUserScript(WKUserScript(source: meta,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
@@ -679,7 +739,8 @@ final class RootViewController: UIViewController {
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
         // Image viewer: pinch / double-tap zoom + no prev/next
-        // arrows. maximum-scale=5 alone did not zoom: the page's
+        // arrows. Viewport zoom is locked app-wide (maximum-scale=1)
+        // so only this viewer zooms, via img transform; the page's
         // viewer intercepts touches for swipe navigation and
         // cancels pinch. So handle the gestures here, scoped to
         // the full-screen viewer root found structurally after an
@@ -695,10 +756,10 @@ final class RootViewController: UIViewController {
         (function(){
           if(window.__museliteImageViewer){return;}
           window.__museliteImageViewer=true;
-          function ensureViewport(){
+          function lockViewport(){
             var m=document.querySelector('meta[name=viewport]');
             if(m){m.setAttribute('content',
-              'width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover');}
+              'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');}
           }
           function visible(el){
             if(!el){return false;}
@@ -903,7 +964,7 @@ final class RootViewController: UIViewController {
             });
           }
           function patch(){
-            ensureViewport();
+            lockViewport();
             var found=findViewer();
             if(!found){return;}
             hideArrows(found.root,found.img);
@@ -925,8 +986,9 @@ final class RootViewController: UIViewController {
               [80,350,800].forEach(function(ms){setTimeout(patch,ms);});
             }
           },true);
-          window.addEventListener('pageshow',patch);
-          patch();
+          // No patch() on load/pageshow: the viewer cannot be open
+          // yet, and findViewer() scans every img with
+          // getComputedStyle -- pure startup cost on a long chat.
         })();
         """
         controller.addUserScript(WKUserScript(source: imageViewer,
@@ -1055,9 +1117,14 @@ final class RootViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        // Pinch zoom comes from the viewport maximum-scale=5 above;
-        // WKWebView.allowsMagnification is macOS-only and does not
-        // compile on iOS.
+        // No page zoom anywhere outside the image viewer: viewport
+        // is locked (maximum-scale=1) and the scroll view's own
+        // zoom is capped at 1. Viewer zoom is an img transform.
+        webView.scrollView.maximumZoomScale = 1.0
+        webView.scrollView.minimumZoomScale = 1.0
+        webView.backgroundColor = .systemBackground
+        webView.scrollView.backgroundColor = .systemBackground
+        webView.isOpaque = true
         webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         // Make WKWebView present the same UA as a real Safari tab.
@@ -1482,7 +1549,26 @@ final class RootViewController: UIViewController {
 
 extension RootViewController: WKNavigationDelegate {
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // First paint check, one-shot per launch: after two frames
+        // the page has painted something, so drop the overlay and
+        // let the page's own loading UI show. didFinish is the
+        // fallback if this never confirms.
+        guard launchOverlay != nil else { return }
+        webView.callAsyncJavaScript(
+            "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
+            + "return !!(document.body && document.body.children.length);",
+            arguments: [:], in: nil, in: .page
+        ) { [weak self] result in
+            if case .success(let value) = result,
+               (value as? Bool) == true {
+                self?.hideLaunchOverlay()
+            }
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hideLaunchOverlay()
         hideError()
         progressBar.isHidden = true
         if let draft = pendingDraft, !draft.isEmpty {
@@ -1513,6 +1599,7 @@ extension RootViewController: WKNavigationDelegate {
     private func handleFailure(_ error: Error) {
         let ns = error as NSError
         if ns.code == NSURLErrorCancelled { return }
+        hideLaunchOverlay()
         progressBar.isHidden = true
         showError("Couldn't reach Muse.\nCheck your connection and try again.")
     }
