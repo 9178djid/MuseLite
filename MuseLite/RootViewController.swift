@@ -932,9 +932,9 @@ final class RootViewController: UIViewController {
             }
             return src;
           }
-          var MEDIA_URL=/\.(mp4|mov|m4v|webm|jpg|jpeg|png|gif|webp|heic)(\?|#|$)/i;
+          var MEDIA_URL=/\\.(mp4|mov|m4v|webm|jpg|jpeg|png|gif|webp|heic)(\\?|#|$)/i;
           function urlKind(url){
-            return /\.(mp4|mov|m4v|webm)(\?|#|$)/i.test(url)?
+            return /\\.(mp4|mov|m4v|webm)(\\?|#|$)/i.test(url)?
               'video':'image';
           }
           function attrMediaUrl(el){
@@ -946,7 +946,7 @@ final class RootViewController: UIViewController {
               if(v&&MEDIA_URL.test(v)){return v;}
             }
             var style=el.getAttribute('style')||'';
-            var m=style.match(/url\(["']?([^"')]+)["']?\)/);
+            var m=style.match(/url\\(["']?([^"')]+)["']?\\)/);
             if(m&&MEDIA_URL.test(m[1])){return m[1];}
             return '';
           }
@@ -1022,7 +1022,7 @@ final class RootViewController: UIViewController {
                 var cr=node.getBoundingClientRect();
                 if(cr.width>=120&&cr.height>=72&&rectHas(cr,x,y)&&
                    node.querySelector&&node.querySelector('svg')&&
-                   /\d{1,2}:\d{2}/.test(node.textContent||'')&&
+                   /\\d{1,2}:\\d{2}/.test(node.textContent||'')&&
                    (node.textContent||'').trim().length<=40){
                   card=true;break;
                 }
