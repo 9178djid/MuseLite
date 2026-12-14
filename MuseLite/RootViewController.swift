@@ -687,7 +687,9 @@ final class RootViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
-        webView.allowsMagnification = true
+        // Pinch zoom comes from the viewport maximum-scale=5 above;
+        // WKWebView.allowsMagnification is macOS-only and does not
+        // compile on iOS.
         webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         // Make WKWebView present the same UA as a real Safari tab.
