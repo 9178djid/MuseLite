@@ -692,242 +692,242 @@ final class RootViewController: UIViewController {
         // plus a MutationObserver scoped to the viewer root.
         // No interval, no timed scan: v1.1.0 heat fix stays intact.
         let imageViewer = """
-(function(){
-  if(window.__museliteImageViewer){return;}
-  window.__museliteImageViewer=true;
-  function ensureViewport(){
-    var m=document.querySelector('meta[name=viewport]');
-    if(m){m.setAttribute('content',
-      'width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover');}
-  }
-  function visible(el){
-    if(!el){return false;}
-    var r=el.getBoundingClientRect(), cs=getComputedStyle(el);
-    return r.width>0&&r.height>0&&cs.display!=='none'
-      &&cs.visibility!=='hidden'&&parseFloat(cs.opacity||'1')>0;
-  }
-  // Full-screen fixed/absolute ancestor of an image: the viewer root.
-  function viewerOf(img){
-    var vw=window.innerWidth, vh=window.innerHeight;
-    var n=img.parentElement, depth=0;
-    while(n&&n!==document.body&&n!==document.documentElement&&depth<12){
-      var cs=getComputedStyle(n), r=n.getBoundingClientRect();
-      if((cs.position==='fixed'||cs.position==='absolute')
-         &&r.width>=vw*0.95&&r.height>=vh*0.9){return n;}
-      n=n.parentElement; depth++;
-    }
-    return null;
-  }
-  function largestImg(root){
-    var best=null, bestArea=0;
-    var imgs=root.querySelectorAll('img');
-    for(var i=0;i<imgs.length;i++){
-      if(!visible(imgs[i])){continue;}
-      var r=imgs[i].getBoundingClientRect();
-      if(r.width*r.height>bestArea){bestArea=r.width*r.height;best=imgs[i];}
-    }
-    return best;
-  }
-  function findViewer(){
-    var vw=window.innerWidth, best=null, bestArea=0;
-    var imgs=document.querySelectorAll('img');
-    for(var i=0;i<imgs.length;i++){
-      var img=imgs[i];
-      if(!visible(img)){continue;}
-      var r=img.getBoundingClientRect();
-      if(r.width<vw*0.55||r.height<80){continue;}
-      var root=viewerOf(img);
-      if(root&&r.width*r.height>bestArea){
-        bestArea=r.width*r.height; best={root:root,img:img};
-      }
-    }
-    return best;
-  }
-  // Prev/next chevron buttons: small round buttons hugging the left/
-  // right edge at mid-height. Close (X) and menu (...) sit at the
-  // top and never match. Swipe still navigates.
-  function hideArrows(root,img){
-    var vw=window.innerWidth, vh=window.innerHeight;
-    var ir=img.getBoundingClientRect();
-    var imgCenterY=ir.top+ir.height/2;
-    var btns=root.querySelectorAll('button,[role="button"],a');
-    for(var i=0;i<btns.length;i++){
-      var el=btns[i], r=el.getBoundingClientRect();
-      if(r.width<28||r.width>88||r.height<28||r.height>88){continue;}
-      var cx=r.left+r.width/2, cy=r.top+r.height/2;
-      if(cx>vw*0.18&&cx<vw*0.82){continue;}
-      if(cy<vh*0.3||cy>vh*0.7){continue;}
-      if(Math.abs(cy-imgCenterY)>vh*0.28){continue;}
-      el.style.setProperty('display','none','important');
-      el.setAttribute('data-muselite-hidden-arrow','1');
-    }
-  }
-  function state(root,img){
-    var st=root.__mlZoom;
-    if(!st){
-      st={scale:1,tx:0,ty:0,src:''};
-      root.__mlZoom=st;
-    }
-    var src=img.currentSrc||img.src||'';
-    if(st.src!==src){st.scale=1;st.tx=0;st.ty=0;st.src=src;}
-    return st;
-  }
-  function apply(img,st,animate){
-    img.style.setProperty('transform',
-      'translate('+st.tx+'px,'+st.ty+'px) scale('+st.scale+')',
-      'important');
-    img.style.setProperty('transform-origin','center center','important');
-    img.style.setProperty('transition',
-      animate?'transform 0.2s ease':'none','important');
-    img.style.setProperty('will-change','transform','important');
-    img.style.setProperty('touch-action','none','important');
-  }
-  function clampPan(img,st){
-    var maxX=Math.max(0,img.clientWidth*(st.scale-1)/2);
-    var maxY=Math.max(0,img.clientHeight*(st.scale-1)/2);
-    st.tx=Math.max(-maxX,Math.min(maxX,st.tx));
-    st.ty=Math.max(-maxY,Math.min(maxY,st.ty));
-  }
-  function attach(root){
-    if(root.__mlZoomAttached){return;}
-    root.__mlZoomAttached=true;
-    var pinch=null, pan=null, tap=null, lastTapAt=0, lastTapX=0, lastTapY=0;
-    function onButton(e){
-      return !!(e.target&&e.target.closest
-        &&e.target.closest('button,a,[role="button"],input,textarea'));
-    }
-    function dist(a,b){
-      var dx=a.clientX-b.clientX, dy=a.clientY-b.clientY;
-      return Math.sqrt(dx*dx+dy*dy);
-    }
-    root.addEventListener('touchstart',function(e){
-      if(onButton(e)){return;}
-      var img=largestImg(root);
-      if(!img){return;}
-      var st=state(root,img);
-      if(e.touches.length===2){
-        pinch={d0:dist(e.touches[0],e.touches[1]),s0:st.scale,
-          mx:(e.touches[0].clientX+e.touches[1].clientX)/2,
-          my:(e.touches[0].clientY+e.touches[1].clientY)/2,
-          tx0:st.tx,ty0:st.ty};
-        pan=null; tap=null;
-        e.preventDefault(); e.stopPropagation();
-      }else if(e.touches.length===1){
-        var t=e.touches[0];
-        tap={x:t.clientX,y:t.clientY,at:Date.now()};
-        if(st.scale>1.01){
-          pan={x:t.clientX,y:t.clientY,tx0:st.tx,ty0:st.ty,moved:false};
-          e.stopPropagation();
-        }
-      }
-    },{capture:true,passive:false});
-    root.addEventListener('touchmove',function(e){
-      var img=largestImg(root);
-      if(!img){return;}
-      var st=state(root,img);
-      if(pinch&&e.touches.length===2){
-        var mx=(e.touches[0].clientX+e.touches[1].clientX)/2;
-        var my=(e.touches[0].clientY+e.touches[1].clientY)/2;
-        st.scale=Math.max(1,Math.min(5,
-          pinch.s0*dist(e.touches[0],e.touches[1])/Math.max(1,pinch.d0)));
-        st.tx=pinch.tx0+(mx-pinch.mx);
-        st.ty=pinch.ty0+(my-pinch.my);
-        clampPan(img,st);
-        apply(img,st,false);
-        e.preventDefault(); e.stopPropagation();
-      }else if(pan&&e.touches.length===1&&st.scale>1.01){
-        var t=e.touches[0];
-        if(Math.abs(t.clientX-pan.x)+Math.abs(t.clientY-pan.y)>6){
-          pan.moved=true;
-        }
-        st.tx=pan.tx0+(t.clientX-pan.x);
-        st.ty=pan.ty0+(t.clientY-pan.y);
-        clampPan(img,st);
-        apply(img,st,false);
-        e.preventDefault(); e.stopPropagation();
-      }
-      // scale==1 single touch: untouched, page swipe navigates.
-    },{capture:true,passive:false});
-    function endTouch(e){
-      var img=largestImg(root);
-      if(!img){pinch=null;pan=null;tap=null;return;}
-      var st=state(root,img);
-      if(pinch){
-        if(e.touches.length===0){
-          pinch=null;
-          if(st.scale<1.05){st.scale=1;st.tx=0;st.ty=0;}
-          clampPan(img,st);
-          apply(img,st,true);
-          lastTapAt=0;
-        }
-        e.preventDefault(); e.stopPropagation();
-        tap=null;
-        return;
-      }
-      if(pan){
-        var wasMoved=pan.moved;
-        pan=null;
-        if(wasMoved){e.preventDefault();e.stopPropagation();tap=null;return;}
-      }
-      if(onButton(e)||!tap){tap=null;return;}
-      var t=e.changedTouches&&e.changedTouches[0];
-      if(!t){tap=null;return;}
-      var moved=Math.abs(t.clientX-tap.x)+Math.abs(t.clientY-tap.y);
-      var quick=Date.now()-tap.at<350;
-      tap=null;
-      if(!quick||moved>12){return;}
-      // Tap on the image: swallow the click so the page does not
-      // toggle its chrome on the first half of a double-tap.
-      e.preventDefault(); e.stopPropagation();
-      var now=Date.now();
-      if(now-lastTapAt<380
-         &&Math.abs(t.clientX-lastTapX)<48
-         &&Math.abs(t.clientY-lastTapY)<48){
-        lastTapAt=0;
-        if(st.scale>1.01){st.scale=1;st.tx=0;st.ty=0;}
-        else{st.scale=2.5;st.tx=0;st.ty=0;clampPan(img,st);}
-        apply(img,st,true);
-      }else{
-        lastTapAt=now; lastTapX=t.clientX; lastTapY=t.clientY;
-      }
-    }
-    root.addEventListener('touchend',endTouch,{capture:true,passive:false});
-    root.addEventListener('touchcancel',function(){
-      pinch=null; pan=null; tap=null;
-    },{capture:true,passive:true});
-    // iOS pinch gesture events: keep the page from cancelling zoom.
-    ['gesturestart','gesturechange','gestureend'].forEach(function(type){
-      root.addEventListener(type,function(e){
-        if(!onButton(e)){e.preventDefault();}
-      },{capture:true,passive:false});
-    });
-  }
-  function patch(){
-    ensureViewport();
-    var found=findViewer();
-    if(!found){return;}
-    hideArrows(found.root,found.img);
-    attach(found.root);
-    if(!found.root.__mlArrowObs){
-      var root=found.root;
-      var obs=new MutationObserver(function(){
-        var img=largestImg(root);
-        if(img){hideArrows(root,img);}
-      });
-      obs.observe(root,{childList:true,subtree:true});
-      root.__mlArrowObs=obs;
-    }
-  }
-  // Event-driven only: patch right after an image tap opens the
-  // viewer (a few one-shot checks while it mounts), never polling.
-  document.addEventListener('click',function(e){
-    if(e.target&&e.target.closest&&e.target.closest('img')){
-      [80,350,800].forEach(function(ms){setTimeout(patch,ms);});
-    }
-  },true);
-  window.addEventListener('pageshow',patch);
-  patch();
-})();
+        (function(){
+          if(window.__museliteImageViewer){return;}
+          window.__museliteImageViewer=true;
+          function ensureViewport(){
+            var m=document.querySelector('meta[name=viewport]');
+            if(m){m.setAttribute('content',
+              'width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover');}
+          }
+          function visible(el){
+            if(!el){return false;}
+            var r=el.getBoundingClientRect(), cs=getComputedStyle(el);
+            return r.width>0&&r.height>0&&cs.display!=='none'
+              &&cs.visibility!=='hidden'&&parseFloat(cs.opacity||'1')>0;
+          }
+          // Full-screen fixed/absolute ancestor of an image: the viewer root.
+          function viewerOf(img){
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var n=img.parentElement, depth=0;
+            while(n&&n!==document.body&&n!==document.documentElement&&depth<12){
+              var cs=getComputedStyle(n), r=n.getBoundingClientRect();
+              if((cs.position==='fixed'||cs.position==='absolute')
+                 &&r.width>=vw*0.95&&r.height>=vh*0.9){return n;}
+              n=n.parentElement; depth++;
+            }
+            return null;
+          }
+          function largestImg(root){
+            var best=null, bestArea=0;
+            var imgs=root.querySelectorAll('img');
+            for(var i=0;i<imgs.length;i++){
+              if(!visible(imgs[i])){continue;}
+              var r=imgs[i].getBoundingClientRect();
+              if(r.width*r.height>bestArea){bestArea=r.width*r.height;best=imgs[i];}
+            }
+            return best;
+          }
+          function findViewer(){
+            var vw=window.innerWidth, best=null, bestArea=0;
+            var imgs=document.querySelectorAll('img');
+            for(var i=0;i<imgs.length;i++){
+              var img=imgs[i];
+              if(!visible(img)){continue;}
+              var r=img.getBoundingClientRect();
+              if(r.width<vw*0.55||r.height<80){continue;}
+              var root=viewerOf(img);
+              if(root&&r.width*r.height>bestArea){
+                bestArea=r.width*r.height; best={root:root,img:img};
+              }
+            }
+            return best;
+          }
+          // Prev/next chevron buttons: small round buttons hugging the left/
+          // right edge at mid-height. Close (X) and menu (...) sit at the
+          // top and never match. Swipe still navigates.
+          function hideArrows(root,img){
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var ir=img.getBoundingClientRect();
+            var imgCenterY=ir.top+ir.height/2;
+            var btns=root.querySelectorAll('button,[role="button"],a');
+            for(var i=0;i<btns.length;i++){
+              var el=btns[i], r=el.getBoundingClientRect();
+              if(r.width<28||r.width>88||r.height<28||r.height>88){continue;}
+              var cx=r.left+r.width/2, cy=r.top+r.height/2;
+              if(cx>vw*0.18&&cx<vw*0.82){continue;}
+              if(cy<vh*0.3||cy>vh*0.7){continue;}
+              if(Math.abs(cy-imgCenterY)>vh*0.28){continue;}
+              el.style.setProperty('display','none','important');
+              el.setAttribute('data-muselite-hidden-arrow','1');
+            }
+          }
+          function state(root,img){
+            var st=root.__mlZoom;
+            if(!st){
+              st={scale:1,tx:0,ty:0,src:''};
+              root.__mlZoom=st;
+            }
+            var src=img.currentSrc||img.src||'';
+            if(st.src!==src){st.scale=1;st.tx=0;st.ty=0;st.src=src;}
+            return st;
+          }
+          function apply(img,st,animate){
+            img.style.setProperty('transform',
+              'translate('+st.tx+'px,'+st.ty+'px) scale('+st.scale+')',
+              'important');
+            img.style.setProperty('transform-origin','center center','important');
+            img.style.setProperty('transition',
+              animate?'transform 0.2s ease':'none','important');
+            img.style.setProperty('will-change','transform','important');
+            img.style.setProperty('touch-action','none','important');
+          }
+          function clampPan(img,st){
+            var maxX=Math.max(0,img.clientWidth*(st.scale-1)/2);
+            var maxY=Math.max(0,img.clientHeight*(st.scale-1)/2);
+            st.tx=Math.max(-maxX,Math.min(maxX,st.tx));
+            st.ty=Math.max(-maxY,Math.min(maxY,st.ty));
+          }
+          function attach(root){
+            if(root.__mlZoomAttached){return;}
+            root.__mlZoomAttached=true;
+            var pinch=null, pan=null, tap=null, lastTapAt=0, lastTapX=0, lastTapY=0;
+            function onButton(e){
+              return !!(e.target&&e.target.closest
+                &&e.target.closest('button,a,[role="button"],input,textarea'));
+            }
+            function dist(a,b){
+              var dx=a.clientX-b.clientX, dy=a.clientY-b.clientY;
+              return Math.sqrt(dx*dx+dy*dy);
+            }
+            root.addEventListener('touchstart',function(e){
+              if(onButton(e)){return;}
+              var img=largestImg(root);
+              if(!img){return;}
+              var st=state(root,img);
+              if(e.touches.length===2){
+                pinch={d0:dist(e.touches[0],e.touches[1]),s0:st.scale,
+                  mx:(e.touches[0].clientX+e.touches[1].clientX)/2,
+                  my:(e.touches[0].clientY+e.touches[1].clientY)/2,
+                  tx0:st.tx,ty0:st.ty};
+                pan=null; tap=null;
+                e.preventDefault(); e.stopPropagation();
+              }else if(e.touches.length===1){
+                var t=e.touches[0];
+                tap={x:t.clientX,y:t.clientY,at:Date.now()};
+                if(st.scale>1.01){
+                  pan={x:t.clientX,y:t.clientY,tx0:st.tx,ty0:st.ty,moved:false};
+                  e.stopPropagation();
+                }
+              }
+            },{capture:true,passive:false});
+            root.addEventListener('touchmove',function(e){
+              var img=largestImg(root);
+              if(!img){return;}
+              var st=state(root,img);
+              if(pinch&&e.touches.length===2){
+                var mx=(e.touches[0].clientX+e.touches[1].clientX)/2;
+                var my=(e.touches[0].clientY+e.touches[1].clientY)/2;
+                st.scale=Math.max(1,Math.min(5,
+                  pinch.s0*dist(e.touches[0],e.touches[1])/Math.max(1,pinch.d0)));
+                st.tx=pinch.tx0+(mx-pinch.mx);
+                st.ty=pinch.ty0+(my-pinch.my);
+                clampPan(img,st);
+                apply(img,st,false);
+                e.preventDefault(); e.stopPropagation();
+              }else if(pan&&e.touches.length===1&&st.scale>1.01){
+                var t=e.touches[0];
+                if(Math.abs(t.clientX-pan.x)+Math.abs(t.clientY-pan.y)>6){
+                  pan.moved=true;
+                }
+                st.tx=pan.tx0+(t.clientX-pan.x);
+                st.ty=pan.ty0+(t.clientY-pan.y);
+                clampPan(img,st);
+                apply(img,st,false);
+                e.preventDefault(); e.stopPropagation();
+              }
+              // scale==1 single touch: untouched, page swipe navigates.
+            },{capture:true,passive:false});
+            function endTouch(e){
+              var img=largestImg(root);
+              if(!img){pinch=null;pan=null;tap=null;return;}
+              var st=state(root,img);
+              if(pinch){
+                if(e.touches.length===0){
+                  pinch=null;
+                  if(st.scale<1.05){st.scale=1;st.tx=0;st.ty=0;}
+                  clampPan(img,st);
+                  apply(img,st,true);
+                  lastTapAt=0;
+                }
+                e.preventDefault(); e.stopPropagation();
+                tap=null;
+                return;
+              }
+              if(pan){
+                var wasMoved=pan.moved;
+                pan=null;
+                if(wasMoved){e.preventDefault();e.stopPropagation();tap=null;return;}
+              }
+              if(onButton(e)||!tap){tap=null;return;}
+              var t=e.changedTouches&&e.changedTouches[0];
+              if(!t){tap=null;return;}
+              var moved=Math.abs(t.clientX-tap.x)+Math.abs(t.clientY-tap.y);
+              var quick=Date.now()-tap.at<350;
+              tap=null;
+              if(!quick||moved>12){return;}
+              // Tap on the image: swallow the click so the page does not
+              // toggle its chrome on the first half of a double-tap.
+              e.preventDefault(); e.stopPropagation();
+              var now=Date.now();
+              if(now-lastTapAt<380
+                 &&Math.abs(t.clientX-lastTapX)<48
+                 &&Math.abs(t.clientY-lastTapY)<48){
+                lastTapAt=0;
+                if(st.scale>1.01){st.scale=1;st.tx=0;st.ty=0;}
+                else{st.scale=2.5;st.tx=0;st.ty=0;clampPan(img,st);}
+                apply(img,st,true);
+              }else{
+                lastTapAt=now; lastTapX=t.clientX; lastTapY=t.clientY;
+              }
+            }
+            root.addEventListener('touchend',endTouch,{capture:true,passive:false});
+            root.addEventListener('touchcancel',function(){
+              pinch=null; pan=null; tap=null;
+            },{capture:true,passive:true});
+            // iOS pinch gesture events: keep the page from cancelling zoom.
+            ['gesturestart','gesturechange','gestureend'].forEach(function(type){
+              root.addEventListener(type,function(e){
+                if(!onButton(e)){e.preventDefault();}
+              },{capture:true,passive:false});
+            });
+          }
+          function patch(){
+            ensureViewport();
+            var found=findViewer();
+            if(!found){return;}
+            hideArrows(found.root,found.img);
+            attach(found.root);
+            if(!found.root.__mlArrowObs){
+              var root=found.root;
+              var obs=new MutationObserver(function(){
+                var img=largestImg(root);
+                if(img){hideArrows(root,img);}
+              });
+              obs.observe(root,{childList:true,subtree:true});
+              root.__mlArrowObs=obs;
+            }
+          }
+          // Event-driven only: patch right after an image tap opens the
+          // viewer (a few one-shot checks while it mounts), never polling.
+          document.addEventListener('click',function(e){
+            if(e.target&&e.target.closest&&e.target.closest('img')){
+              [80,350,800].forEach(function(ms){setTimeout(patch,ms);});
+            }
+          },true);
+          window.addEventListener('pageshow',patch);
+          patch();
+        })();
         """
         controller.addUserScript(WKUserScript(source: imageViewer,
                                               injectionTime: .atDocumentEnd,
@@ -941,107 +941,107 @@ final class RootViewController: UIViewController {
         // No polling. The native error view already auto-reloads
         // on path change / foreground return (configureRecovery).
         let appErrorRetry = """
-(function(){
-  if(window.__museliteAppError){return;}
-  window.__museliteAppError=true;
-  // The page's own "Application Error / Try again" screen (shown
-  // when the network drops mid-session) used to need a manual tap.
-  // Auto-click Try again once the network is back: driven by the
-  // online / visibilitychange / pageshow events and a mutation
-  // observer that only reacts to the error text itself. No polling.
-  // Retries are capped (and the cap survives reloads via
-  // sessionStorage) so a server-side error cannot loop forever.
-  var KEY='muselite-app-error-retries';
-  var timer=null;
-  function loadState(){
-    try{
-      var raw=sessionStorage.getItem(KEY);
-      if(raw){
-        var s=JSON.parse(raw);
-        if(Date.now()-s.at<180000){return s;}
-      }
-    }catch(e){}
-    return {n:0,at:Date.now()};
-  }
-  function saveState(s){
-    try{sessionStorage.setItem(KEY,JSON.stringify(s));}catch(e){}
-  }
-  function clearState(){
-    try{sessionStorage.removeItem(KEY);}catch(e){}
-  }
-  function visible(el){
-    var r=el.getBoundingClientRect(), cs=getComputedStyle(el);
-    return r.width>0&&r.height>0&&cs.display!=='none'
-      &&cs.visibility!=='hidden';
-  }
-  var retryLabels={'Try again':1,'Retry':1,'重试':1,'再试一次':1};
-  function findRetry(){
-    var btns=document.querySelectorAll('button,a,[role="button"]');
-    for(var i=0;i<btns.length;i++){
-      var el=btns[i];
-      if(!retryLabels[(el.textContent||'').trim()]){continue;}
-      if(!visible(el)){continue;}
-      // Must sit inside an Application Error screen, not be some
-      // unrelated retry control in the chat UI.
-      var n=el, depth=0;
-      while(n&&depth<8){
-        var txt=n.textContent||'';
-        if(txt.indexOf('Application Error')>=0
-           ||txt.indexOf('应用程序错误')>=0){return el;}
-        if(n===document.body){break;}
-        n=n.parentElement; depth++;
-      }
-    }
-    return null;
-  }
-  function schedule(delay){
-    if(timer){return;}
-    timer=setTimeout(function(){timer=null;retryNow();},delay);
-  }
-  function retryNow(){
-    var btn=findRetry();
-    if(!btn){clearState();return;}
-    if(!navigator.onLine){return;}   // online event reschedules
-    if(document.hidden){return;}     // visibilitychange reschedules
-    var s=loadState();
-    if(s.n>=5){return;}
-    s.n++; s.at=Date.now(); saveState(s);
-    btn.click();
-    // If the error is still there after the click, back off and
-    // try again a few times; the cap above stops any loop.
-    schedule(Math.min(30000,3000*Math.pow(2,s.n-1)));
-  }
-  function check(){
-    if(!findRetry()){return;}
-    if(!navigator.onLine){return;}
-    schedule(1200);
-  }
-  window.addEventListener('online',function(){schedule(600);});
-  document.addEventListener('visibilitychange',function(){
-    if(!document.hidden){check();}
-  });
-  window.addEventListener('pageshow',check);
-  var obs=new MutationObserver(function(muts){
-    for(var i=0;i<muts.length;i++){
-      var added=muts[i].addedNodes;
-      for(var j=0;j<added.length;j++){
-        var n=added[j];
-        if(n.nodeType!==1){continue;}
-        var txt=n.textContent||'';
-        if(txt.length>3000){continue;}
-        if(txt.indexOf('Application Error')>=0
-           ||txt.indexOf('应用程序错误')>=0){
-          check(); return;
-        }
-      }
-    }
-  });
-  obs.observe(document.documentElement,{childList:true,subtree:true});
-  check();
-  // Healthy load: forget past retries so a later, unrelated error
-  // gets its full allowance. One-shot, not a poll.
-  setTimeout(function(){if(!findRetry()){clearState();}},6000);
-})();
+        (function(){
+          if(window.__museliteAppError){return;}
+          window.__museliteAppError=true;
+          // The page's own "Application Error / Try again" screen (shown
+          // when the network drops mid-session) used to need a manual tap.
+          // Auto-click Try again once the network is back: driven by the
+          // online / visibilitychange / pageshow events and a mutation
+          // observer that only reacts to the error text itself. No polling.
+          // Retries are capped (and the cap survives reloads via
+          // sessionStorage) so a server-side error cannot loop forever.
+          var KEY='muselite-app-error-retries';
+          var timer=null;
+          function loadState(){
+            try{
+              var raw=sessionStorage.getItem(KEY);
+              if(raw){
+                var s=JSON.parse(raw);
+                if(Date.now()-s.at<180000){return s;}
+              }
+            }catch(e){}
+            return {n:0,at:Date.now()};
+          }
+          function saveState(s){
+            try{sessionStorage.setItem(KEY,JSON.stringify(s));}catch(e){}
+          }
+          function clearState(){
+            try{sessionStorage.removeItem(KEY);}catch(e){}
+          }
+          function visible(el){
+            var r=el.getBoundingClientRect(), cs=getComputedStyle(el);
+            return r.width>0&&r.height>0&&cs.display!=='none'
+              &&cs.visibility!=='hidden';
+          }
+          var retryLabels={'Try again':1,'Retry':1,'重试':1,'再试一次':1};
+          function findRetry(){
+            var btns=document.querySelectorAll('button,a,[role="button"]');
+            for(var i=0;i<btns.length;i++){
+              var el=btns[i];
+              if(!retryLabels[(el.textContent||'').trim()]){continue;}
+              if(!visible(el)){continue;}
+              // Must sit inside an Application Error screen, not be some
+              // unrelated retry control in the chat UI.
+              var n=el, depth=0;
+              while(n&&depth<8){
+                var txt=n.textContent||'';
+                if(txt.indexOf('Application Error')>=0
+                   ||txt.indexOf('应用程序错误')>=0){return el;}
+                if(n===document.body){break;}
+                n=n.parentElement; depth++;
+              }
+            }
+            return null;
+          }
+          function schedule(delay){
+            if(timer){return;}
+            timer=setTimeout(function(){timer=null;retryNow();},delay);
+          }
+          function retryNow(){
+            var btn=findRetry();
+            if(!btn){clearState();return;}
+            if(!navigator.onLine){return;}   // online event reschedules
+            if(document.hidden){return;}     // visibilitychange reschedules
+            var s=loadState();
+            if(s.n>=5){return;}
+            s.n++; s.at=Date.now(); saveState(s);
+            btn.click();
+            // If the error is still there after the click, back off and
+            // try again a few times; the cap above stops any loop.
+            schedule(Math.min(30000,3000*Math.pow(2,s.n-1)));
+          }
+          function check(){
+            if(!findRetry()){return;}
+            if(!navigator.onLine){return;}
+            schedule(1200);
+          }
+          window.addEventListener('online',function(){schedule(600);});
+          document.addEventListener('visibilitychange',function(){
+            if(!document.hidden){check();}
+          });
+          window.addEventListener('pageshow',check);
+          var obs=new MutationObserver(function(muts){
+            for(var i=0;i<muts.length;i++){
+              var added=muts[i].addedNodes;
+              for(var j=0;j<added.length;j++){
+                var n=added[j];
+                if(n.nodeType!==1){continue;}
+                var txt=n.textContent||'';
+                if(txt.length>3000){continue;}
+                if(txt.indexOf('Application Error')>=0
+                   ||txt.indexOf('应用程序错误')>=0){
+                  check(); return;
+                }
+              }
+            }
+          });
+          obs.observe(document.documentElement,{childList:true,subtree:true});
+          check();
+          // Healthy load: forget past retries so a later, unrelated error
+          // gets its full allowance. One-shot, not a poll.
+          setTimeout(function(){if(!findRetry()){clearState();}},6000);
+        })();
         """
         controller.addUserScript(WKUserScript(source: appErrorRetry,
                                               injectionTime: .atDocumentEnd,
