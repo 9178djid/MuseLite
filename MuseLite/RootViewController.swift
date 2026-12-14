@@ -871,14 +871,33 @@ final class RootViewController: UIViewController {
             var t=e.target;
             if(!t||!t.closest){return;}
             var img=t.closest('img');
-            if(!img){return;}
-            // Only real content images: avatars, emoji and icons
+            var video=t.closest('video');
+            if(!video&&!img){
+              // Play-button overlays sit beside the <video>, not
+              // inside it: look a few ancestors up for a video.
+              var node=t;
+              for(var up=0;up<3&&node;up++){
+                node=node.parentElement;
+                if(node){video=node.querySelector('video');}
+                if(video){break;}
+              }
+            }
+            var media=video||img;
+            if(!media){return;}
+            // Only real content media: avatars, emoji and icons
             // are small; nav/header chrome keeps its own taps.
-            var r=img.getBoundingClientRect();
+            var r=media.getBoundingClientRect();
             if(r.width<72||r.height<72){return;}
-            if(img.closest('nav,header,aside,[role="navigation"]')){return;}
-            var src=img.currentSrc||img.src||'';
+            if(e.clientX<r.left||e.clientX>r.right||
+               e.clientY<r.top||e.clientY>r.bottom){return;}
+            if(media.closest('nav,header,aside,[role="navigation"]')){return;}
+            var src=media.currentSrc||media.src||'';
+            if(!src&&video){
+              var sourceEl=video.querySelector('source');
+              src=sourceEl?(sourceEl.src||''):'';
+            }
             if(!src){return;}
+            var kind=video?'video':'image';
             // Keep the page viewer from opening underneath.
             e.preventDefault();
             e.stopPropagation();
@@ -890,22 +909,25 @@ final class RootViewController: UIViewController {
             function done(payload){
               clearTimeout(unlock); busy=false; post(payload);
             }
-            if(src.indexOf('data:')===0){done({dataUrl:src,src:src});return;}
+            if(src.indexOf('data:')===0){done({dataUrl:src,src:src,kind:kind});return;}
+            // Video: hand the URL to native, which streams it
+            // to a temp file (data URLs would blow up memory).
+            if(kind==='video'&&src.indexOf('blob:')!==0){done({src:src,kind:kind});return;}
             fetch(src,{credentials:'include',cache:'force-cache'})
               .then(function(resp){
                 if(!resp.ok){throw new Error('http '+resp.status);}
                 return resp.blob();
               })
               .then(function(blob){
-                if(blob.size>26214400){done({src:src});return;}
+                if(blob.size>(kind==='video'?67108864:26214400)){done({src:src,kind:kind});return;}
                 var reader=new FileReader();
                 reader.onload=function(){
-                  done({dataUrl:String(reader.result||''),src:src});
+                  done({dataUrl:String(reader.result||''),src:src,kind:kind});
                 };
-                reader.onerror=function(){done({src:src});};
+                reader.onerror=function(){done({src:src,kind:kind});};
                 reader.readAsDataURL(blob);
               })
-              .catch(function(){done({src:src});});
+              .catch(function(){done({src:src,kind:kind});});
           },true);
         })();
         """
@@ -1916,7 +1938,7 @@ extension RootViewController: WKScriptMessageHandler {
         reloadPreservingDraft()
     }
 
-    // MARK: System image preview (QLPreviewController)
+    // MARK: System image/video preview (QLPreviewController)
 
     /// Payload from the injected click interceptor: either a
     /// dataUrl fetched in page context (cookies included), or a
@@ -1933,7 +1955,7 @@ extension RootViewController: WKScriptMessageHandler {
               let url = URL(string: src),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return }
-        downloadAndPreview(url)
+        downloadAndPreview(url, kind: dict["kind"] as? String ?? "image")
     }
 
     private static func decodeDataURL(_ dataUrl: String) -> (data: Data, ext: String)? {
@@ -1963,6 +1985,10 @@ extension RootViewController: WKScriptMessageHandler {
         case "image/avif": return "avif"
         case "image/bmp": return "bmp"
         case "image/tiff": return "tiff"
+        case "video/mp4": return "mp4"
+        case "video/quicktime": return "mov"
+        case "video/webm": return "webm"
+        case "video/x-m4v": return "m4v"
         default:
             if let type = UTType(mimeType: mime),
                let ext = type.preferredFilenameExtension {
@@ -1975,7 +2001,7 @@ extension RootViewController: WKScriptMessageHandler {
     /// Fallback when the page-side fetch failed (CORS etc.):
     /// download natively, replaying the web view's cookies for
     /// the image host so authenticated CDN URLs still work.
-    private func downloadAndPreview(_ url: URL) {
+    private func downloadAndPreview(_ url: URL, kind: String) {
         previewFetchInFlight = true
         progressBar.isHidden = false
         progressBar.setProgress(0.3, animated: true)
@@ -1983,7 +2009,7 @@ extension RootViewController: WKScriptMessageHandler {
             .getAllCookies { [weak self] cookies in
                 guard let self else { return }
                 var request = URLRequest(url: url)
-                request.timeoutInterval = 30
+                request.timeoutInterval = kind == "video" ? 120 : 30
                 let host = (url.host ?? "").lowercased()
                 let matching = cookies.filter { cookie in
                     let domain = cookie.domain.lowercased()
@@ -1996,23 +2022,58 @@ extension RootViewController: WKScriptMessageHandler {
                         .joined(separator: "; ")
                     request.setValue(header, forHTTPHeaderField: "Cookie")
                 }
-                URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+                // downloadTask streams to disk: videos can be
+                // tens of MB, dataTask would hold them in RAM.
+                URLSession.shared.downloadTask(with: request) { [weak self] tmp, response, _ in
+                    // tmp is deleted when this handler returns;
+                    // move it out first, on this queue.
+                    var moved: URL?
+                    if let tmp {
+                        let keep = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("MuseLitePreview", isDirectory: true)
+                            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                        if (try? FileManager.default.createDirectory(
+                                at: keep, withIntermediateDirectories: true)) != nil {
+                            let dest = keep.appendingPathComponent("download")
+                            if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil {
+                                moved = dest
+                            }
+                        }
+                    }
                     DispatchQueue.main.async {
                         guard let self else { return }
                         self.previewFetchInFlight = false
                         self.progressBar.isHidden = true
                         guard self.presentedViewController == nil,
-                              let data, !data.isEmpty,
+                              let moved,
                               let http = response as? HTTPURLResponse,
                               (200..<300).contains(http.statusCode) else {
+                            if let moved {
+                                try? FileManager.default.removeItem(
+                                    at: moved.deletingLastPathComponent())
+                            }
                             self.showPreviewFailure()
                             return
                         }
                         let mime = http.mimeType ?? ""
-                        let ext = mime.hasPrefix("image/")
+                        let ext = (mime.hasPrefix("image/") || mime.hasPrefix("video/"))
                             ? Self.fileExtension(forMime: mime)
-                            : (url.pathExtension.isEmpty ? "jpg" : url.pathExtension)
-                        self.presentSystemPreview(data: data, fileExtension: ext)
+                            : (url.pathExtension.isEmpty
+                                ? (kind == "video" ? "mp4" : "jpg")
+                                : url.pathExtension)
+                        let file = moved.deletingLastPathComponent()
+                            .appendingPathComponent("preview.\(ext)")
+                        do {
+                            try FileManager.default.moveItem(at: moved, to: file)
+                        } catch {
+                            self.showPreviewFailure()
+                            return
+                        }
+                        self.previewItemURL = file
+                        let preview = QLPreviewController()
+                        preview.dataSource = self
+                        preview.delegate = self
+                        self.present(preview, animated: true)
                     }
                 }.resume()
             }
@@ -2024,7 +2085,7 @@ extension RootViewController: WKScriptMessageHandler {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = dir.appendingPathComponent("image.\(ext)")
+            let file = dir.appendingPathComponent("preview.\(ext)")
             try data.write(to: file, options: .atomic)
             previewItemURL = file
         } catch {
@@ -2039,8 +2100,8 @@ extension RootViewController: WKScriptMessageHandler {
 
     private func showPreviewFailure() {
         guard presentedViewController == nil else { return }
-        let alert = UIAlertController(title: "图片预览失败",
-                                      message: "没能拿到这张图片，稍后再试。",
+        let alert = UIAlertController(title: "预览失败",
+                                      message: "没能拿到这个文件，稍后再试。",
                                       preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好", style: .default))
         present(alert, animated: true)
