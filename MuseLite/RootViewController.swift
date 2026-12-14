@@ -56,6 +56,25 @@ final class RootViewController: UIViewController {
         configureChrome()
         configureRecovery()
         showLaunchOverlay()
+        Self.cleanStaleTempDirs()
+    }
+
+    /// Downloads, previews and upload copies live in tmp and
+    /// are useless after the session that made them, but tmp
+    /// survives overwrite installs and iOS only purges it under
+    /// storage pressure -- large attachments would pile up.
+    /// Clear our own temp dirs once at launch (nothing in them
+    /// can be in use yet), off the main thread. Website data
+    /// (login/cache) and UserDefaults are deliberately kept.
+    private static func cleanStaleTempDirs() {
+        DispatchQueue.global(qos: .utility).async {
+            let tmp = FileManager.default.temporaryDirectory
+            for name in ["MuseLiteDownloads", "MuseLitePreview",
+                         "MuseLiteUploads"] {
+                try? FileManager.default.removeItem(
+                    at: tmp.appendingPathComponent(name, isDirectory: true))
+            }
+        }
     }
 
     private func showLaunchOverlay() {
@@ -1768,6 +1787,10 @@ extension RootViewController: WKDownloadDelegate {
             pop.sourceView = view
             pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.maxY - 60, width: 1, height: 1)
         }
+        activity.completionWithItemsHandler = { _, _, _, _ in
+            try? FileManager.default.removeItem(
+                at: destination.deletingLastPathComponent())
+        }
         present(activity, animated: true)
     }
 
@@ -2151,6 +2174,16 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 private var documentPickerKey: UInt8 = 0
 
 final class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
+    /// Upload copies go in one named tmp subdir so launch
+    /// cleanup can reclaim them (see cleanStaleTempDirs).
+    static func uploadTempURL(name: String) -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MuseLiteUploads", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent(UUID().uuidString + "-" + name)
+    }
+
     private let completion: ([URL]?) -> Void
     init(_ completion: @escaping ([URL]?) -> Void) { self.completion = completion }
 
@@ -2163,8 +2196,7 @@ final class DocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
         for url in urls {
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+            let dest = Self.uploadTempURL(name: url.lastPathComponent)
             do {
                 try FileManager.default.copyItem(at: url, to: dest)
                 copies.append(dest)
@@ -2201,8 +2233,7 @@ final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate {
             provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
                 defer { group.leave() }
                 guard let url else { return }
-                let dest = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+                let dest = DocumentPickerDelegate.uploadTempURL(name: url.lastPathComponent)
                 try? FileManager.default.copyItem(at: url, to: dest)
                 lock.lock(); urls.append(dest); lock.unlock()
             }
@@ -2226,8 +2257,8 @@ final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UIN
               let data = image.jpegData(compressionQuality: 0.9) else {
             completion(nil); return
         }
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("IMG_" + UUID().uuidString + ".jpg")
+        let dest = DocumentPickerDelegate.uploadTempURL(
+            name: "IMG_" + UUID().uuidString + ".jpg")
         do {
             try data.write(to: dest)
             completion([dest])
