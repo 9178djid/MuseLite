@@ -886,6 +886,11 @@ final class RootViewController: UIViewController {
         // MutationObserver (armed only by that tap, disconnects
         // on success or after 4s) grabs the viewer <video> src,
         // closes the viewer and hands the video to QuickLook.
+        // v1.1.13: the viewer flashed for a frame before the
+        // hijack closed it, so while armed a temporary style
+        // hides any dialog containing a <video> (opacity only,
+        // layout/src detection unaffected); removed on success
+        // or timeout, restoring the viewer if hijack fails.
         // Event-driven only -- no interval, no standing
         // observer: v1.1.0 heat fix stays intact.
         let imagePreview = """
@@ -896,6 +901,7 @@ final class RootViewController: UIViewController {
           var suppressClickUntil=0;
           var pendingTap=null;
           var hijackObserver=null;
+          var hijackStyle=null;
           function post(payload){
             try{
               window.webkit.messageHandlers.museliteImagePreview
@@ -1091,20 +1097,62 @@ final class RootViewController: UIViewController {
               }
             }
           }
+          function viewerRoot(video){
+            var root=video.closest(
+              '[role="dialog"],[aria-modal="true"],dialog');
+            if(root){return root;}
+            var n=video;
+            for(var i=0;i<8&&n;i++){
+              if(window.getComputedStyle(n).position==='fixed'){
+                return n;
+              }
+              n=n.parentElement;
+            }
+            return video;
+          }
+          // Hide before closing so removing the armed style
+          // cannot flash the viewer for a frame. One-shot
+          // restore in case close fails and the (invisible,
+          // non-interactive) viewer is still in the DOM.
+          function hideViewer(video){
+            var root=viewerRoot(video);
+            root.style.setProperty('opacity','0','important');
+            root.style.setProperty(
+              'pointer-events','none','important');
+            setTimeout(function(){
+              if(document.contains(root)){
+                root.style.removeProperty('opacity');
+                root.style.removeProperty('pointer-events');
+              }
+            },1500);
+          }
           // One-shot: armed only by a tap on a video card with
           // no DOM URL. Watches for the page viewer's <video>,
           // then hands it to QuickLook and closes the viewer.
           // Disconnects on success or after 4s. No polling.
+          // While armed, a temporary style hides video dialogs
+          // the moment they are inserted (observer callbacks
+          // run before paint), so the viewer never flashes.
           function armViewerHijack(){
             if(busy||hijackObserver){return;}
             var existing=[];
             var pre=document.querySelectorAll('video');
             for(var k=0;k<pre.length;k++){existing.push(pre[k]);}
+            hijackStyle=document.createElement('style');
+            hijackStyle.textContent=
+              '[role="dialog"]:has(video),'+
+              '[aria-modal="true"]:has(video),'+
+              'dialog:has(video){opacity:0 !important;'+
+              'pointer-events:none !important;}';
+            (document.head||document.documentElement)
+              .appendChild(hijackStyle);
             var timer=setTimeout(stop,4000);
             function stop(){
               clearTimeout(timer);
               if(hijackObserver){hijackObserver.disconnect();}
               hijackObserver=null;
+              if(hijackStyle){hijackStyle.remove();}
+              hijackStyle=null;
             }
             function check(){
               var videos=document.querySelectorAll('video');
@@ -1120,9 +1168,10 @@ final class RootViewController: UIViewController {
                 }
                 if(!inDialog&&existing.indexOf(v)>=0){continue;}
                 if(r.width<200&&r.height<150){continue;}
-                stop();
+                hideViewer(v);
                 closeViewer(v);
                 openPreview(src,'video');
+                stop();
                 return;
               }
             }
