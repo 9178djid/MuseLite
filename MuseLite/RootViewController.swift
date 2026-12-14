@@ -59,9 +59,27 @@ final class RootViewController: UIViewController {
             });}
           }
           apply(document);
+          // Only re-scan when a mutation actually added an editable
+          // element. Streaming replies mutate the DOM constantly;
+          // re-running querySelectorAll over the whole document on
+          // every burst was a steady CPU/heat source for nothing.
           var pending=false;
-          var obs=new MutationObserver(function(){
-            if(pending){return;} pending=true;
+          var obs=new MutationObserver(function(muts){
+            if(pending){return;}
+            var relevant=false;
+            for(var i=0;i<muts.length&&!relevant;i++){
+              var added=muts[i].addedNodes;
+              for(var j=0;j<added.length;j++){
+                var n=added[j];
+                if(n.nodeType!==1){continue;}
+                if((n.matches&&n.matches(sel))
+                   ||(n.querySelector&&n.querySelector(sel))){
+                  relevant=true; break;
+                }
+              }
+            }
+            if(!relevant){return;}
+            pending=true;
             setTimeout(function(){pending=false;apply(document);},300);
           });
           obs.observe(document.documentElement,{childList:true,subtree:true});
@@ -239,7 +257,22 @@ final class RootViewController: UIViewController {
               }
             }
           }
-          setInterval(hidePageMenu,400);
+          // Event-driven, NOT a 400ms interval: hidePageMenu walks
+          // every text node in the document, so polling it 2.5x/sec
+          // over a long chat was the shell's biggest heat source.
+          // The page menu only appears after a long press, so check
+          // a few times right after a press/contextmenu instead.
+          var menuTimers=[];
+          function scheduleMenuCheck(){
+            menuTimers.forEach(clearTimeout); menuTimers=[];
+            [350,700,1200].forEach(function(ms){
+              menuTimers.push(setTimeout(hidePageMenu,ms));
+            });
+          }
+          document.addEventListener('pointerdown',scheduleMenuCheck,true);
+          document.addEventListener('touchstart',scheduleMenuCheck,
+            {capture:true,passive:true});
+          document.addEventListener('contextmenu',scheduleMenuCheck,true);
         })();
         """
         controller.addUserScript(WKUserScript(source: selectable,
@@ -268,6 +301,7 @@ final class RootViewController: UIViewController {
         (function(){
           var records=[];   // {el, prop, value, priority}
           var applied=false;
+          var attemptedAt=0; // last collapse() attempt (throttles full-DOM scan)
           function isEditable(el){
             return el&&(el.tagName==='TEXTAREA'||el.tagName==='INPUT'
               ||el.isContentEditable);
@@ -286,7 +320,7 @@ final class RootViewController: UIViewController {
               if(r.value){r.el.style.setProperty(r.prop,r.value,r.priority);}
               else{r.el.style.removeProperty(r.prop);}
             });
-            records=[]; applied=false;
+            records=[]; applied=false; attemptedAt=0;
           }
           function candidates(){
             var out=[], vh=window.innerHeight, vw=window.innerWidth;
@@ -378,8 +412,16 @@ final class RootViewController: UIViewController {
             }
           }
           function setHidden(on){
-            if(on){if(!applied){collapse();}}
-            else if(applied||records.length){restoreAll();}
+            // collapse() scans every element with getComputedStyle;
+            // run it once per on-state, never on every update tick.
+            // (If no candidate was found, applied stays false and
+            // the old code rescanned the whole DOM every second.)
+            if(on){
+              if(!applied&&Date.now()-attemptedAt>3000){
+                attemptedAt=Date.now(); collapse();
+              }
+            }
+            else if(applied||records.length||attemptedAt){restoreAll();}
           }
           function keyboardUp(){
             if(isEditable(document.activeElement)){return true;}
@@ -426,23 +468,53 @@ final class RootViewController: UIViewController {
             window.visualViewport.addEventListener('resize',update);
           }
           window.addEventListener('resize',update);
+          // Only react to mutations that can change spaceOpen():
+          // an iframe/dialog appearing or disappearing. Streaming
+          // text mutations (constant while a reply generates) used
+          // to re-run update() every 300ms for nothing -- heat.
           var pending=false;
-          var obs=new MutationObserver(function(){
-            if(pending){return;} pending=true;
+          function spaceRelevant(node){
+            if(!node||node.nodeType!==1){return false;}
+            if(node.tagName==='IFRAME'){return true;}
+            if(node.matches&&node.matches(
+              '[role="dialog"],[aria-modal="true"]')){return true;}
+            return !!(node.querySelector
+              &&node.querySelector('iframe,[role="dialog"]'));
+          }
+          var obs=new MutationObserver(function(muts){
+            if(pending){return;}
+            var relevant=false;
+            for(var i=0;i<muts.length&&!relevant;i++){
+              var lists=[muts[i].addedNodes,muts[i].removedNodes];
+              for(var k=0;k<2&&!relevant;k++){
+                for(var j=0;j<lists[k].length;j++){
+                  if(spaceRelevant(lists[k][j])){relevant=true;break;}
+                }
+              }
+            }
+            if(!relevant){return;}
+            pending=true;
             setTimeout(function(){pending=false;update();},300);
           });
           obs.observe(document.documentElement,{childList:true,subtree:true});
           // A large inline embed can scroll in/out of the spaceOpen
-          // geometry without any DOM change; re-check on scroll.
+          // geometry without any DOM change; re-check on scroll,
+          // but only when an iframe exists at all.
           var scrollPending=false;
           document.addEventListener('scroll',function(){
-            if(scrollPending){return;} scrollPending=true;
+            if(scrollPending){return;}
+            if(!applied&&!document.querySelector('iframe')){return;}
+            scrollPending=true;
             setTimeout(function(){scrollPending=false;update();},300);
           },true);
-          // Safety net: never leave the nav hidden if a focus/resize
-          // event was missed when the keyboard went away or the
-          // space closed.
-          setInterval(update,1000);
+          // Safety net without polling: re-check when the page
+          // becomes visible again, so the nav is never left hidden
+          // after returning to the app. (Was setInterval 1000ms --
+          // a permanent once-a-second wakeup plus DOM queries.)
+          document.addEventListener('visibilitychange',function(){
+            if(!document.hidden){update();}
+          });
+          window.addEventListener('pageshow',update);
         })();
         """
         controller.addUserScript(WKUserScript(source: hideNav,
