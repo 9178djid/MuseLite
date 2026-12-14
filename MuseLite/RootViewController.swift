@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import Network
 import SafariServices
 import AVFoundation
 import PhotosUI
@@ -23,12 +24,23 @@ final class RootViewController: UIViewController {
     private var errorView: UIView?
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
     private var downloadObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
+    // Connection recovery state. All event-driven (foreground return,
+    // network path change, stuck-send marker): no timers polling the
+    // page, per the v1.1.0 heat fix.
+    private let pathMonitor = NWPathMonitor()
+    private var lastPathSignature: String?
+    private var backgroundedAt: Date?
+    private var lastKickAt = Date.distantPast
+    private var lastStuckReloadAt = Date.distantPast
+    private var probeGeneration = 0
+    private var pendingDraft: String?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.99, alpha: 1)
         configureWebView()
         configureChrome()
+        configureRecovery()
         loadHome()
     }
 
@@ -43,8 +55,10 @@ final class RootViewController: UIViewController {
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let controller = WKUserContentController()
+        // maximum-scale must stay > 1: at 1 it locks out pinch zoom
+        // entirely, so image previews could not be magnified at all.
         let meta = "var m=document.querySelector('meta[name=viewport]');"
-            + "if(m){m.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover');}"
+            + "if(m){m.setAttribute('content','width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover');}"
         controller.addUserScript(WKUserScript(source: meta,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
@@ -520,6 +534,152 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: hideNav,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
+        // Stuck-send recovery. When the chat socket dies half-open
+        // (backgrounding, VPN node switch, Wi-Fi/5G handover) the page
+        // shows 未确认送达 / 正在尝试发送 forever and nothing sends
+        // until the app is killed and relaunched. Watch for that exact
+        // status label: after 10s kick an 'online' event so the page
+        // retries its socket; if the label is still there 25s later,
+        // ask native to reload (draft preserved native-side).
+        // Event-driven only -- a MutationObserver with a capped walk
+        // (no layout reads unless a leaf's exact text matches) plus
+        // one-shot timeouts while a marker is present. No interval,
+        // no full-page scan; the v1.1.0 heat fix stays intact.
+        let stuckSend = """
+        (function(){
+          if(window.__museliteStuckWatch){return;}
+          window.__museliteStuckWatch=true;
+          var markers={'未确认送达':1,'未送达':1,'正在尝试发送':1,
+            'Not delivered':1,'Trying to send':1,'Failed to send':1};
+          var redMarkers={'未确认送达':1,'未送达':1,
+            'Not delivered':1,'Failed to send':1};
+          var tracking=null, timers=[], reloadAsked=false;
+          function clearTimers(){timers.forEach(clearTimeout);timers=[];}
+          function candidate(el){
+            if(!el||el.nodeType!==1||el.childElementCount>0){return false;}
+            var text=(el.textContent||'').trim();
+            if(!markers[text]){return false;}
+            if(el.closest('p,pre,code,blockquote,textarea,input,'
+              +'[contenteditable="true"],[contenteditable=""]')){return false;}
+            var r=el.getBoundingClientRect();
+            if(r.height<8||r.height>32||r.width<30||r.width>280){return false;}
+            var cs=getComputedStyle(el);
+            if(cs.display==='none'||cs.visibility==='hidden'){return false;}
+            if(parseFloat(cs.fontSize)>16){return false;}
+            if(redMarkers[text]){
+              var m=/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/.exec(cs.color||'');
+              if(m){
+                var R=+m[1],G=+m[2],B=+m[3];
+                if(!(R>140&&R>G+40&&R>B+40)){return false;}
+              }
+            }
+            return true;
+          }
+          function stillStuck(){
+            return !!(tracking&&tracking.isConnected
+              &&markers[(tracking.textContent||'').trim()]
+              &&tracking.getBoundingClientRect().height>0);
+          }
+          // One-shot re-find if React replaced the label element.
+          // Runs at most twice per stuck episode, never on a timer.
+          function findMarker(){
+            if(!document.body){return null;}
+            var walker=document.createTreeWalker(
+              document.body,NodeFilter.SHOW_TEXT);
+            var node;
+            while((node=walker.nextNode())){
+              var v=node.nodeValue||'';
+              if(v.length>24){continue;}
+              if(markers[v.trim()]&&candidate(node.parentElement)){
+                return node.parentElement;
+              }
+            }
+            return null;
+          }
+          function check(stage){
+            if(!stillStuck()){
+              tracking=findMarker();
+              if(!tracking){clearTimers();return;}
+            }
+            if(stage===0){
+              try{window.dispatchEvent(new Event('online'));}catch(e){}
+              timers.push(setTimeout(function(){check(1);},25000));
+              return;
+            }
+            if(!navigator.onLine){
+              window.addEventListener('online',function h(){
+                window.removeEventListener('online',h);
+                timers.push(setTimeout(function(){check(1);},15000));
+              });
+              return;
+            }
+            if(document.hidden){
+              document.addEventListener('visibilitychange',function h(){
+                if(document.hidden){return;}
+                document.removeEventListener('visibilitychange',h);
+                timers.push(setTimeout(function(){check(1);},10000));
+              });
+              return;
+            }
+            if(reloadAsked){return;}
+            reloadAsked=true;
+            try{
+              window.webkit.messageHandlers.museliteRecovery
+                .postMessage({action:'stuck-send'});
+            }catch(e){}
+          }
+          function scan(node,budget){
+            if(!node||budget.n<=0){return null;}
+            budget.n--;
+            if(node.nodeType===3){
+              var v=node.nodeValue||'';
+              if(v.length<=24&&markers[v.trim()]
+                 &&candidate(node.parentElement)){
+                return node.parentElement;
+              }
+              return null;
+            }
+            if(node.nodeType!==1){return null;}
+            if(candidate(node)){return node;}
+            var kids=node.childNodes;
+            for(var i=0;i<kids.length;i++){
+              var hit=scan(kids[i],budget);
+              if(hit){return hit;}
+              if(budget.n<=0){return null;}
+            }
+            return null;
+          }
+          function arm(el){
+            tracking=el;
+            timers.push(setTimeout(function(){check(0);},10000));
+          }
+          var obs=new MutationObserver(function(muts){
+            if(tracking){return;}
+            for(var i=0;i<muts.length;i++){
+              if(muts[i].type==='characterData'){
+                var v=muts[i].target.nodeValue||'';
+                if(v.length<=24&&markers[v.trim()]
+                   &&candidate(muts[i].target.parentElement)){
+                  arm(muts[i].target.parentElement); return;
+                }
+                continue;
+              }
+              var added=muts[i].addedNodes;
+              for(var j=0;j<added.length;j++){
+                var hit=scan(added[j],{n:16});
+                if(hit){arm(hit);return;}
+              }
+            }
+          });
+          obs.observe(document.documentElement,
+            {childList:true,subtree:true,characterData:true});
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: stuckSend,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
+        controller.add(WeakScriptMessageHandler(self),
+                       name: "museliteRecovery")
         config.userContentController = controller
 
         webView = WKWebView(frame: .zero, configuration: config)
@@ -527,6 +687,7 @@ final class RootViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        webView.allowsMagnification = true
         webView.scrollView.keyboardDismissMode = .interactive
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         // Make WKWebView present the same UA as a real Safari tab.
@@ -597,6 +758,171 @@ final class RootViewController: UIViewController {
 
     @objc private func keyboardShown(_ note: Notification) {
         // Nothing intrusive: WKWebView handles its own inset. Hook kept for future tuning.
+    }
+
+    // MARK: - Connection recovery
+    //
+    // The page holds a long-lived socket for chat. Backgrounding, a
+    // VPN node switch, or Wi-Fi/5G handover can leave it half-open:
+    // sends sit at 未确认送达 / 正在尝试发送 forever and only killing
+    // the app recovered. The shell previously had no foreground or
+    // network handling at all, and did not handle the web content
+    // process being terminated. Recovery here is purely event-driven
+    // (didBecomeActive, NWPathMonitor, stuck-send marker from the
+    // injected script) -- no polling timers, per the v1.1.0 heat fix.
+
+    private func configureRecovery() {
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appBackgrounded),
+            name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appBecameActive),
+            name: UIApplication.didBecomeActiveNotification, object: nil)
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            self?.pathChanged(path)
+        }
+        pathMonitor.start(queue: .main)
+    }
+
+    @objc private func appBackgrounded() {
+        backgroundedAt = Date()
+    }
+
+    @objc private func appBecameActive() {
+        if errorView != nil {
+            hideError()
+            loadHome()
+            return
+        }
+        // Short app switches leave the socket alone; a longer stay in
+        // the background is when it dies silently.
+        guard let since = backgroundedAt,
+              Date().timeIntervalSince(since) >= 30 else { return }
+        backgroundedAt = nil
+        kickReconnect()
+    }
+
+    private func pathChanged(_ path: NWPath) {
+        let interfaces = path.availableInterfaces
+            .map { "\($0.type)" }.sorted().joined(separator: ",")
+        let signature = "\(path.status)|\(interfaces)"
+        let previous = lastPathSignature
+        lastPathSignature = signature
+        // First callback is the initial state; only real changes
+        // (interface switch, unsatisfied -> satisfied) act.
+        guard previous != nil, previous != signature else { return }
+        guard path.status == .satisfied else { return }
+        if errorView != nil {
+            hideError()
+            loadHome()
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else { return }
+        kickReconnect()
+    }
+
+    /// Nudge the page to retry its socket, and verify the JS engine
+    /// is still alive. If evaluateJavaScript never answers, the web
+    /// content process is hung or gone while the page still looks
+    /// fine -- reload instead of leaving sends dead.
+    private func kickReconnect() {
+        guard webView.url != nil else { return }
+        guard Date().timeIntervalSince(lastKickAt) > 10 else { return }
+        lastKickAt = Date()
+        probeGeneration += 1
+        let generation = probeGeneration
+        webView.evaluateJavaScript(
+            "window.dispatchEvent(new Event('online'));document.readyState"
+        ) { [weak self] _, _ in
+            guard let self, generation == self.probeGeneration else { return }
+            self.probeGeneration += 1  // answered: cancel the timeout
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, generation == self.probeGeneration else { return }
+            self.reloadPreservingDraft()
+        }
+    }
+
+    /// Reload, keeping whatever is typed in the composer. The stuck
+    /// message itself is not resent -- same as killing the app, which
+    /// was the user's only recovery before.
+    private func reloadPreservingDraft() {
+        guard webView.url != nil else {
+            loadHome()
+            return
+        }
+        var reloaded = false
+        let doReload: () -> Void = { [weak self] in
+            guard let self, !reloaded else { return }
+            reloaded = true
+            self.webView.reload()
+        }
+        let grab = """
+        (function(){
+          var els=document.querySelectorAll(
+            'textarea,[contenteditable="true"],[contenteditable=""]');
+          var best='', bestBottom=-1;
+          els.forEach(function(el){
+            var r=el.getBoundingClientRect();
+            if(r.width<100||r.height<20){return;}
+            var v=(el.tagName==='TEXTAREA')?el.value:(el.innerText||'');
+            if(v&&r.bottom>bestBottom){best=v;bestBottom=r.bottom;}
+          });
+          return best;
+        })();
+        """
+        webView.evaluateJavaScript(grab) { [weak self] result, _ in
+            if let draft = result as? String, !draft.isEmpty {
+                self?.pendingDraft = draft
+            }
+            doReload()
+        }
+        // JS hung: reload anyway rather than wait forever.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { doReload() }
+    }
+
+    private func restoreDraft(_ draft: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [draft]),
+              let json = String(data: data, encoding: .utf8) else { return }
+        // Bounded one-shot retries while the composer mounts; stops
+        // after 10 tries or once restored. Not a polling loop.
+        let js = """
+        (function(){
+          var draft=\(json)[0];
+          var tries=0;
+          function attempt(){
+            tries++;
+            var els=document.querySelectorAll(
+              'textarea,[contenteditable="true"],[contenteditable=""]');
+            var target=null, bestBottom=-1;
+            els.forEach(function(el){
+              var r=el.getBoundingClientRect();
+              if(r.width>=100&&r.height>=20&&r.bottom>bestBottom){
+                target=el;bestBottom=r.bottom;
+              }
+            });
+            if(!target){
+              if(tries<10){setTimeout(attempt,500);}
+              return;
+            }
+            var current=(target.tagName==='TEXTAREA')
+              ?target.value:(target.innerText||'');
+            if(current&&current.trim()){return;}
+            target.focus();
+            if(target.tagName==='TEXTAREA'){
+              var setter=Object.getOwnPropertyDescriptor(
+                window.HTMLTextAreaElement.prototype,'value').set;
+              setter.call(target,draft);
+            }else{
+              target.textContent=draft;
+            }
+            target.dispatchEvent(new InputEvent('input',
+              {bubbles:true,inputType:'insertText',data:draft}));
+          }
+          attempt();
+        })();
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     private func showError(_ message: String) {
@@ -789,6 +1115,21 @@ extension RootViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hideError()
         progressBar.isHidden = true
+        if let draft = pendingDraft, !draft.isEmpty {
+            pendingDraft = nil
+            restoreDraft(draft)
+        }
+    }
+
+    // The web content process was killed (jetsam in background, crash).
+    // Without this the page stays frozen on screen and sends go
+    // nowhere until the app is killed manually.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView.url == nil {
+            loadHome()
+        } else {
+            webView.reload()
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -1057,6 +1398,39 @@ extension RootViewController: WKUIDelegate {
             }
         }
         menu.show(in: view)
+    }
+}
+
+// MARK: - Stuck-send recovery message
+
+extension RootViewController: WKScriptMessageHandler {
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "museliteRecovery" else { return }
+        // The injected script already waited ~35s and kicked the
+        // socket once. Reload at most once per 5 minutes so a
+        // false-positive marker can never loop reloads.
+        guard Date().timeIntervalSince(lastStuckReloadAt) > 300 else { return }
+        lastStuckReloadAt = Date()
+        reloadPreservingDraft()
+    }
+}
+
+/// WKUserContentController retains its message handlers; the view
+/// controller retains the web view, so registering it directly would
+/// cycle. This weak wrapper breaks that.
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var delegate: WKScriptMessageHandler?
+
+    init(_ delegate: WKScriptMessageHandler) {
+        self.delegate = delegate
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        delegate?.userContentController(userContentController,
+                                        didReceive: message)
     }
 }
 
