@@ -861,92 +861,340 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: stuckSend,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
-        // Image preview: tapping a chat image opens the SYSTEM
-        // preview (QLPreviewController) instead of the page's own
-        // viewer. The page viewer's pinch zoom refreshed /
-        // re-rendered mid-gesture (user-reported), and the shell's
-        // transform-based zoom on top of it was fragile. QuickLook
-        // gives native pinch/double-tap zoom, pan and share/save.
-        // Trade-off accepted by the user: one image at a time, no
-        // swipe to the next image.
-        // The tap is intercepted in capture phase so the page
-        // viewer never opens; the image bytes are fetched in page
-        // context (cookies included) and handed to native as a
-        // data URL, with the raw src as fallback for native fetch.
-        // Event-driven only -- one click listener, no observer,
-        // no interval: v1.1.0 heat fix stays intact.
+        // Image/video preview: tapping chat media opens the
+        // SYSTEM preview (QLPreviewController) instead of the
+        // page's own viewer. The page viewer's pinch zoom
+        // refreshed mid-gesture (user-reported), and QuickLook
+        // gives native zoom/pan/playback and share/save.
+        // Trade-off accepted by the user: one item at a time,
+        // no swipe to the next.
+        // First-tap interception (v1.1.12): video thumbnails
+        // needed two taps -- the first opened the page viewer,
+        // only the second (on the viewer's <video>) reached
+        // QuickLook. The chat thumbnail apparently is not a
+        // plain <video>/<img> click target (overlay/poster card,
+        // or the viewer opens on an earlier event than click).
+        // So: (1) stopPropagation on pointerdown/touchstart/
+        // mousedown for matched media (no preventDefault, so
+        // scrolling and long-press still work) in case the
+        // viewer opens before click; (2) trigger on pointerup
+        // tap as well as click; (3) search ancestors deeper
+        // for a video containing the tap point, plus media
+        // URLs in href/data attributes; (4) if the thumbnail
+        // is a poster/play card with no media URL in the DOM,
+        // let the page viewer open but hijack it: a one-shot
+        // MutationObserver (armed only by that tap, disconnects
+        // on success or after 4s) grabs the viewer <video> src,
+        // closes the viewer and hands the video to QuickLook.
+        // Event-driven only -- no interval, no standing
+        // observer: v1.1.0 heat fix stays intact.
         let imagePreview = """
         (function(){
           if(window.__museliteImagePreview){return;}
           window.__museliteImagePreview=true;
           var busy=false;
+          var suppressClickUntil=0;
+          var pendingTap=null;
+          var hijackObserver=null;
           function post(payload){
             try{
               window.webkit.messageHandlers.museliteImagePreview
                 .postMessage(payload);
             }catch(e){}
           }
-          document.addEventListener('click',function(e){
-            var t=e.target;
-            if(!t||!t.closest){return;}
-            var img=t.closest('img');
-            var video=t.closest('video');
-            if(!video&&!img){
-              // Play-button overlays sit beside the <video>, not
-              // inside it: look a few ancestors up for a video.
-              var node=t;
-              for(var up=0;up<3&&node;up++){
-                node=node.parentElement;
-                if(node){video=node.querySelector('video');}
-                if(video){break;}
-              }
-            }
-            var media=video||img;
-            if(!media){return;}
-            // Only real content media: avatars, emoji and icons
-            // are small; nav/header chrome keeps its own taps.
+          function inChrome(el){
+            return !!(el&&el.closest&&el.closest(
+              'nav,header,aside,footer,form,[role="navigation"]'));
+          }
+          function rectHas(r,x,y){
+            return x>=r.left-8&&x<=r.right+8&&
+                   y>=r.top-8&&y<=r.bottom+8;
+          }
+          function validMedia(media,x,y){
+            if(!media||inChrome(media)){return false;}
             var r=media.getBoundingClientRect();
-            if(r.width<72||r.height<72){return;}
-            if(e.clientX<r.left||e.clientX>r.right||
-               e.clientY<r.top||e.clientY>r.bottom){return;}
-            if(media.closest('nav,header,aside,[role="navigation"]')){return;}
+            var isVideo=media.tagName==='VIDEO';
+            // Only real content media: avatars, emoji and
+            // icons are small; nav/header chrome keeps taps.
+            if(isVideo){if(r.width<96||r.height<48){return false;}}
+            else if(r.width<72||r.height<72){return false;}
+            return rectHas(r,x,y);
+          }
+          function mediaSrc(media){
             var src=media.currentSrc||media.src||'';
-            if(!src&&video){
-              var sourceEl=video.querySelector('source');
+            if(!src&&media.tagName==='VIDEO'){
+              var sourceEl=media.querySelector('source');
               src=sourceEl?(sourceEl.src||''):'';
             }
-            if(!src){return;}
-            var kind=video?'video':'image';
-            // Keep the page viewer from opening underneath.
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation();
-            if(busy){return;}
+            if(!src){
+              src=media.getAttribute('data-src')||
+                  media.getAttribute('data-url')||'';
+            }
+            return src;
+          }
+          var MEDIA_URL=/\.(mp4|mov|m4v|webm|jpg|jpeg|png|gif|webp|heic)(\?|#|$)/i;
+          function urlKind(url){
+            return /\.(mp4|mov|m4v|webm)(\?|#|$)/i.test(url)?
+              'video':'image';
+          }
+          function attrMediaUrl(el){
+            if(!el||!el.getAttribute){return '';}
+            var names=['href','data-src','data-url','data-video',
+              'data-video-src','data-media-src','data-media-url'];
+            for(var i=0;i<names.length;i++){
+              var v=el.getAttribute(names[i])||'';
+              if(v&&MEDIA_URL.test(v)){return v;}
+            }
+            var style=el.getAttribute('style')||'';
+            var m=style.match(/url\(["']?([^"')]+)["']?\)/);
+            if(m&&MEDIA_URL.test(m[1])){return m[1];}
+            return '';
+          }
+          function labelOf(el){
+            if(!el||!el.getAttribute){return '';}
+            return (el.getAttribute('aria-label')||'')+' '+
+                   (el.getAttribute('title')||'');
+          }
+          // Returns {src,kind} for a direct hit, {card:true}
+          // for a video poster/play card whose URL only exists
+          // once the page viewer opens, or null.
+          function findMedia(t,x,y){
+            if(!t||!t.closest){return null;}
+            if(inChrome(t)){return null;}
+            // Never steal close/remove buttons (composer
+            // attachment X, viewer chrome, ...).
+            var btn=t.closest('button,[role="button"],a');
+            if(btn&&/close|remove|delete|关闭|删除|移除/i.test(labelOf(btn))){
+              return null;
+            }
+            var direct=t.closest('video')||t.closest('img');
+            var card=false;
+            var node=t;
+            for(var up=0;up<6&&node&&node!==document.body;up++){
+              var url=up<=3?attrMediaUrl(node):'';
+              if(url){
+                var ur=node.getBoundingClientRect();
+                if(ur.width>=72&&ur.height>=48&&rectHas(ur,x,y)){
+                  return {src:url,kind:urlKind(url)};
+                }
+              }
+              if(/play|video|播放|视频/i.test(labelOf(node))){
+                var nr=node.getBoundingClientRect();
+                if(nr.width>=96&&nr.height>=48&&rectHas(nr,x,y)){
+                  card=true;
+                }
+              }
+              // Search this ancestor for a video under the tap
+              // point (play overlays sit beside the <video>).
+              // Skip page-sized containers: querySelectorAll
+              // there would scan the whole chat on every tap.
+              var ar=node.getBoundingClientRect();
+              if(ar.height<=window.innerHeight&&
+                 ar.width<=window.innerWidth+4&&node.querySelectorAll){
+                var videos=node.querySelectorAll('video');
+                for(var i=0;i<videos.length&&i<20;i++){
+                  if(validMedia(videos[i],x,y)){
+                    var vsrc=mediaSrc(videos[i]);
+                    if(vsrc){return {src:vsrc,kind:'video'};}
+                    card=true;
+                  }
+                }
+              }
+              node=node.parentElement;
+            }
+            if(direct&&validMedia(direct,x,y)){
+              var dsrc=mediaSrc(direct);
+              if(dsrc&&!card){
+                return {src:dsrc,
+                        kind:direct.tagName==='VIDEO'?'video':'image'};
+              }
+              if(direct.tagName==='VIDEO'){card=true;}
+              else if(!dsrc&&!card){return null;}
+              // Poster <img> inside a play card: fall through
+              // to the card hijack instead of previewing the
+              // still frame.
+            }
+            if(!card){
+              // Poster card with no play label: duration text
+              // plus an svg overlay is a strong video signal.
+              node=t;
+              for(var u2=0;u2<4&&node&&node!==document.body;u2++){
+                var cr=node.getBoundingClientRect();
+                if(cr.width>=120&&cr.height>=72&&rectHas(cr,x,y)&&
+                   node.querySelector&&node.querySelector('svg')&&
+                   /\d{1,2}:\d{2}/.test(node.textContent||'')&&
+                   (node.textContent||'').trim().length<=40){
+                  card=true;break;
+                }
+                node=node.parentElement;
+              }
+            }
+            return card?{card:true}:null;
+          }
+          function openPreview(src,kind){
+            if(busy||!src){return;}
             busy=true;
             // One-shot unlock in case fetch hangs; not a poll.
             var unlock=setTimeout(function(){busy=false;},15000);
             function done(payload){
               clearTimeout(unlock); busy=false; post(payload);
             }
-            if(src.indexOf('data:')===0){done({dataUrl:src,src:src,kind:kind});return;}
+            if(src.indexOf('data:')===0){
+              done({dataUrl:src,src:src,kind:kind});return;
+            }
             // Video: hand the URL to native, which streams it
             // to a temp file (data URLs would blow up memory).
-            if(kind==='video'&&src.indexOf('blob:')!==0){done({src:src,kind:kind});return;}
+            if(kind==='video'&&src.indexOf('blob:')!==0){
+              done({src:src,kind:kind});return;
+            }
             fetch(src,{credentials:'include',cache:'force-cache'})
               .then(function(resp){
                 if(!resp.ok){throw new Error('http '+resp.status);}
                 return resp.blob();
               })
               .then(function(blob){
-                if(blob.size>(kind==='video'?67108864:26214400)){done({src:src,kind:kind});return;}
+                if(blob.size>(kind==='video'?67108864:26214400)){
+                  done({src:src,kind:kind});return;
+                }
                 var reader=new FileReader();
                 reader.onload=function(){
-                  done({dataUrl:String(reader.result||''),src:src,kind:kind});
+                  done({dataUrl:String(reader.result||''),
+                        src:src,kind:kind});
                 };
                 reader.onerror=function(){done({src:src,kind:kind});};
                 reader.readAsDataURL(blob);
               })
               .catch(function(){done({src:src,kind:kind});});
+          }
+          function closeViewer(video){
+            try{
+              document.dispatchEvent(new KeyboardEvent('keydown',
+                {key:'Escape',code:'Escape',bubbles:true}));
+            }catch(e){}
+            var root=video.closest(
+              '[role="dialog"],[aria-modal="true"],dialog');
+            if(!root){
+              var n=video;
+              for(var i=0;i<8&&n;i++){
+                if(window.getComputedStyle(n).position==='fixed'){
+                  root=n;break;
+                }
+                n=n.parentElement;
+              }
+            }
+            if(!root){return;}
+            var btns=root.querySelectorAll(
+              'button,[role="button"]');
+            for(var j=0;j<btns.length;j++){
+              if(/close|关闭/i.test(labelOf(btns[j]))){
+                btns[j].click();return;
+              }
+            }
+          }
+          // One-shot: armed only by a tap on a video card with
+          // no DOM URL. Watches for the page viewer's <video>,
+          // then hands it to QuickLook and closes the viewer.
+          // Disconnects on success or after 4s. No polling.
+          function armViewerHijack(){
+            if(busy||hijackObserver){return;}
+            var existing=[];
+            var pre=document.querySelectorAll('video');
+            for(var k=0;k<pre.length;k++){existing.push(pre[k]);}
+            var timer=setTimeout(stop,4000);
+            function stop(){
+              clearTimeout(timer);
+              if(hijackObserver){hijackObserver.disconnect();}
+              hijackObserver=null;
+            }
+            function check(){
+              var videos=document.querySelectorAll('video');
+              for(var i=0;i<videos.length;i++){
+                var v=videos[i];
+                var src=mediaSrc(v);
+                if(!src){continue;}
+                var r=v.getBoundingClientRect();
+                var inDialog=!!v.closest(
+                  '[role="dialog"],[aria-modal="true"],dialog');
+                if(!inDialog&&r.width<window.innerWidth*0.85){
+                  continue;
+                }
+                if(!inDialog&&existing.indexOf(v)>=0){continue;}
+                if(r.width<200&&r.height<150){continue;}
+                stop();
+                closeViewer(v);
+                openPreview(src,'video');
+                return;
+              }
+            }
+            hijackObserver=new MutationObserver(check);
+            hijackObserver.observe(document.documentElement,{
+              childList:true,subtree:true,
+              attributes:true,attributeFilter:['src']});
+            check();
+          }
+          function pointOf(e){
+            if(e.touches&&e.touches[0]){
+              return {x:e.touches[0].clientX,
+                      y:e.touches[0].clientY};
+            }
+            return {x:e.clientX||0,y:e.clientY||0};
+          }
+          // Early events: if the page viewer opens on
+          // pointerdown/touchstart/mousedown, click
+          // interception is too late. stopPropagation only --
+          // no preventDefault, so native scrolling and
+          // long-press (registered earlier) keep working.
+          function onEarly(e){
+            var p=pointOf(e);
+            var hit=findMedia(e.target,p.x,p.y);
+            pendingTap=hit?{hit:hit,x:p.x,y:p.y,
+                            t:Date.now()}:null;
+            if(!hit){return;}
+            if(hit.src){e.stopPropagation();}
+            else if(hit.card){armViewerHijack();}
+          }
+          document.addEventListener('pointerdown',onEarly,true);
+          document.addEventListener('touchstart',onEarly,
+            {capture:true,passive:true});
+          document.addEventListener('mousedown',onEarly,true);
+          document.addEventListener('pointerup',function(e){
+            var tap=pendingTap;pendingTap=null;
+            if(!tap||!tap.hit.src){return;}
+            // Tap only: long-press (copy menu) and scroll
+            // drags must not open the preview.
+            if(Date.now()-tap.t>500||
+               Math.abs(e.clientX-tap.x)>12||
+               Math.abs(e.clientY-tap.y)>12){
+              // Long-press copy / scroll: the click that
+              // follows must not open the preview either.
+              suppressClickUntil=Date.now()+700;
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            suppressClickUntil=Date.now()+700;
+            openPreview(tap.hit.src,tap.hit.kind);
+          },true);
+          document.addEventListener('click',function(e){
+            if(Date.now()<suppressClickUntil){
+              e.preventDefault();
+              e.stopPropagation();
+              e.stopImmediatePropagation();
+              return;
+            }
+            var hit=findMedia(e.target,e.clientX,e.clientY);
+            if(!hit){return;}
+            if(hit.card&&!hit.src){
+              // Let the page viewer open; the hijack watcher
+              // takes it from there.
+              armViewerHijack();
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            openPreview(hit.src,hit.kind);
           },true);
         })();
         """
