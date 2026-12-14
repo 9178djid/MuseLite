@@ -6,6 +6,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 import SafariServices
 import QuickLook
+import WidgetKit
 
 /// Full-screen WKWebView shell around https://muse.ai
 /// Persistent cookie store -> you log in once, session survives relaunch.
@@ -1426,10 +1427,105 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: appErrorRetry,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
+        // Quota scrape for the home-screen widget: the usage
+        // sheet (设置 -> 通用 -> 用量) is the only place the page
+        // shows the percentage, so watch for it event-driven --
+        // a MutationObserver with a whole-batch budget and a
+        // cheap text gate, no polling (heat rule). Only posts
+        // when the scraped value actually changed.
+        let quotaWatch = """
+        (function(){
+          if(window.__museliteQuotaWatch){return;}
+          window.__museliteQuotaWatch=true;
+          var lastSent='';
+          var pending=false;
+          function scan(){
+            pending=false;
+            if(document.hidden){return;}
+            var body=document.body;
+            if(!body){return;}
+            var text=body.innerText||'';
+            if(text.indexOf('%')<0){return;}
+            if(!/用量|额度|剩余|已用|重置|Usage|Credits/.test(text)){return;}
+            // Smallest elements carrying a percent, judged by
+            // their nearby context (ancestors up to 4 levels).
+            var best=null;
+            var all=body.querySelectorAll('*');
+            var budget=4000;
+            for(var i=0;i<all.length;i++){
+              if(--budget<0){break;}
+              var el=all[i];
+              if(el.children.length>3){continue;}
+              var t=(el.textContent||'').trim();
+              if(t.length>60||t.indexOf('%')<0){continue;}
+              var m=t.match(/([0-9]+(?:\\.[0-9]+)?)\\s*%/);
+              if(!m){continue;}
+              var ctx=t, node=el;
+              for(var d=0;d<4&&node.parentElement;d++){
+                node=node.parentElement;
+                var nt=(node.innerText||'').trim();
+                if(nt.length<=240){ctx=nt;}else{break;}
+              }
+              if(!/用量|额度|剩余|已用|重置|Usage|Credits|reset/i.test(ctx)){continue;}
+              var pct=parseFloat(m[1]);
+              if(!(pct>=0&&pct<=100)){continue;}
+              var remaining;
+              if(/剩余|remaining|left/i.test(ctx)){remaining=pct;}
+              else if(/已用|used/i.test(ctx)){remaining=100-pct;}
+              else{continue;}
+              if(!best||ctx.length<best.ctx.length){
+                best={remaining:remaining,ctx:ctx};
+              }
+            }
+            if(!best){return;}
+            var reset=null;
+            var rm=text.match(/[^\\n。]{0,24}重置[^\\n。]{0,24}/)
+              ||text.match(/[^\\n.]{0,24}resets?[^\\n.]{0,24}/i);
+            if(rm){reset=rm[0].trim();}
+            var plan=null;
+            var pm=text.match(/免费|Free|Plus|Pro|Premium/);
+            if(pm){plan=pm[0];}
+            var payload={remaining:best.remaining,reset:reset,plan:plan};
+            var key=JSON.stringify(payload);
+            if(key===lastSent){return;}
+            lastSent=key;
+            try{
+              window.webkit.messageHandlers.museliteQuota.postMessage(payload);
+            }catch(e){}
+          }
+          var obs=new MutationObserver(function(muts){
+            if(document.hidden||pending){return;}
+            var relevant=false;
+            var budget=200;
+            for(var i=0;i<muts.length&&!relevant;i++){
+              var added=muts[i].addedNodes;
+              for(var j=0;j<added.length;j++){
+                if(--budget<0){return;}
+                var n=added[j];
+                if(n.nodeType===3){
+                  if((n.textContent||'').indexOf('%')>=0){relevant=true;break;}
+                }else if(n.nodeType===1&&n.childElementCount===0){
+                  if((n.textContent||'').indexOf('%')>=0){relevant=true;break;}
+                }
+              }
+            }
+            if(!relevant){return;}
+            pending=true;
+            setTimeout(scan,800);
+          });
+          obs.observe(document.documentElement,{childList:true,subtree:true});
+          setTimeout(scan,800);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: quotaWatch,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
         controller.add(WeakScriptMessageHandler(self),
                        name: "museliteRecovery")
         controller.add(WeakScriptMessageHandler(self),
                        name: "museliteImagePreview")
+        controller.add(WeakScriptMessageHandler(self),
+                       name: "museliteQuota")
         config.userContentController = controller
 
         webView = WKWebView(frame: .zero, configuration: config)
@@ -2249,6 +2345,10 @@ extension RootViewController: WKScriptMessageHandler {
             handleImagePreviewMessage(message.body)
             return
         }
+        if message.name == "museliteQuota" {
+            handleQuotaMessage(message.body)
+            return
+        }
         guard message.name == "museliteRecovery" else { return }
         // The injected script already waited ~35s and kicked the
         // socket once. Reload at most once per 5 minutes so a
@@ -2256,6 +2356,23 @@ extension RootViewController: WKScriptMessageHandler {
         guard Date().timeIntervalSince(lastStuckReloadAt) > 300 else { return }
         lastStuckReloadAt = Date()
         reloadPreservingDraft()
+    }
+
+    /// Scraped quota from the usage sheet: persist to the App
+    /// Group and reload the widget. Values are page-scraped,
+    /// so validate the range before trusting them.
+    private func handleQuotaMessage(_ body: Any) {
+        guard let dict = body as? [String: Any],
+              let remaining = (dict["remaining"] as? NSNumber)?.doubleValue,
+              remaining >= 0, remaining <= 100 else { return }
+        let reset = (dict["reset"] as? String)
+            .flatMap { $0.isEmpty ? nil : String($0.prefix(60)) }
+        let plan = (dict["plan"] as? String)
+            .flatMap { $0.isEmpty ? nil : String($0.prefix(20)) }
+        QuotaShared.save(QuotaShared.Snapshot(
+            remainingPercent: remaining, resetText: reset,
+            planText: plan, updatedAt: Date()))
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     // MARK: System image/video preview (QLPreviewController)
