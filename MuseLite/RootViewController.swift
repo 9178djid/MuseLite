@@ -1,7 +1,6 @@
 import UIKit
 import WebKit
 import Network
-import SafariServices
 import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
@@ -1534,13 +1533,13 @@ final class RootViewController: UIViewController {
     }
 
     private func openExternally(_ url: URL) {
-        let scheme = (url.scheme ?? "").lowercased()
-        if scheme == "http" || scheme == "https" {
-            let safari = SFSafariViewController(url: url)
-            safari.preferredControlTintColor = .systemBlue
-            present(safari, animated: true)
-        } else if UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url)
+        // Leave the app: hand the URL to iOS, which opens it in
+        // Safari (or the user's default browser / a universal-link
+        // app such as GitHub). Deliberately NOT SFSafariViewController
+        // -- that is the in-app browser sheet the user asked to get
+        // rid of. iOS offers no API to force Safari specifically.
+        if UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
     }
 }
@@ -1634,6 +1633,18 @@ extension RootViewController: WKNavigationDelegate {
             if navigationAction.navigationType == .linkActivated {
                 openExternally(url)
             }
+            decisionHandler(.cancel); return
+        }
+        // A link the user actually tapped that leaves the current
+        // site goes to Safari, even when it targets the same frame
+        // (no target=_blank): otherwise a GitHub link in chat or a
+        // space loads inside the shell and replaces muse.ai.
+        // Same-host taps stay in-app (a space navigating its own
+        // pages), and auth helpers stay in-app so login keeps its
+        // cookies. Downloads were handled above.
+        if navigationAction.navigationType == .linkActivated
+            && !isMuse && !isAuthHelper && host != sourceHost {
+            openExternally(url)
             decisionHandler(.cancel); return
         }
         if isMuse || isAuthHelper || navigationAction.targetFrame != nil {
@@ -1746,14 +1757,19 @@ extension RootViewController: WKUIDelegate {
             let host = (url.host ?? "").lowercased()
             let scheme = (url.scheme ?? "").lowercased()
             let isMuse = Self.isMuseHost(host)
-                || host.hasSuffix("facebook.com") || host.hasSuffix("instagram.com")
+                || host.hasSuffix("facebook.com") || host.hasSuffix("fbcdn.net")
+                || host.hasSuffix("instagram.com") || host.hasSuffix("apple.com")
+                || host.hasSuffix("google.com") || host.hasSuffix("gstatic.com")
             let sourceHost = (navigationAction.sourceFrame.request.url?.host ?? "").lowercased()
             let sourceIsMuse = Self.isMuseHost(sourceHost)
             // Spaces may window.open() a blob:/data: URL or an artifact
             // hosting domain from the muse.ai page; load those in the
             // current web view instead of dropping them into Safari.
-            // Only a user-tapped external http(s) link leaves the app.
+            // A space opening its own host stays in-app too. Anything
+            // else -- a tapped GitHub link, say -- leaves the app and
+            // opens in Safari via openExternally.
             if isMuse || scheme == "blob" || scheme == "data" || scheme == "about"
+                || (!host.isEmpty && host == sourceHost)
                 || (sourceIsMuse && navigationAction.navigationType != .linkActivated) {
                 webView.load(navigationAction.request)
             } else {
