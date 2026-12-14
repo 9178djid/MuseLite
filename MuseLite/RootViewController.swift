@@ -144,11 +144,19 @@ final class RootViewController: UIViewController {
           // every burst was a steady CPU/heat source for nothing.
           var pending=false;
           var obs=new MutationObserver(function(muts){
+            // Background: skip entirely (focusin re-applies the
+            // hint when the user returns and taps the composer).
+            if(document.hidden){return;}
             if(pending){return;}
             var relevant=false;
+            // Whole-batch budget: a streaming burst cannot make
+            // this walk unbounded addedNodes. An editable added
+            // past the budget still gets the hint via focusin.
+            var budget=200;
             for(var i=0;i<muts.length&&!relevant;i++){
               var added=muts[i].addedNodes;
               for(var j=0;j<added.length;j++){
+                if(--budget<0){return;}
                 var n=added[j];
                 if(n.nodeType!==1){continue;}
                 if(n.matches&&n.matches(sel)){relevant=true;break;}
@@ -635,12 +643,17 @@ final class RootViewController: UIViewController {
               &&node.querySelector('iframe,[role="dialog"]'));
           }
           var obs=new MutationObserver(function(muts){
+            // Background: skip (visibilitychange/pageshow below
+            // re-check on return, so the nav is never left wrong).
+            if(document.hidden){return;}
             if(pending){return;}
             var relevant=false;
+            var budget=200;
             for(var i=0;i<muts.length&&!relevant;i++){
               var lists=[muts[i].addedNodes,muts[i].removedNodes];
               for(var k=0;k<2&&!relevant;k++){
                 for(var j=0;j<lists[k].length;j++){
+                  if(--budget<0){return;}
                   if(spaceRelevant(lists[k][j])){relevant=true;break;}
                 }
               }
@@ -800,7 +813,13 @@ final class RootViewController: UIViewController {
             // node): a streaming burst cannot multiply the scan.
             var budget={n:96};
             for(var i=0;i<muts.length;i++){
+              // characterData counts against the same whole-batch
+              // budget (was unbounded): streaming text mutations
+              // are the biggest batches this observer sees. The
+              // marker label re-appears in later batches if a
+              // burst ever exhausts the budget first.
               if(muts[i].type==='characterData'){
+                if(--budget.n<0){return;}
                 var v=muts[i].target.nodeValue||'';
                 if(v.length<=24&&markers[v.trim()]
                    &&candidate(muts[i].target.parentElement)){
@@ -1017,9 +1036,14 @@ final class RootViewController: UIViewController {
           });
           window.addEventListener('pageshow',check);
           var obs=new MutationObserver(function(muts){
+            // Background: skip (visibilitychange above re-checks
+            // on return; retryNow also refuses while hidden).
+            if(document.hidden){return;}
+            var budget=200;
             for(var i=0;i<muts.length;i++){
               var added=muts[i].addedNodes;
               for(var j=0;j<added.length;j++){
+                if(--budget<0){return;}
                 var n=added[j];
                 if(n.nodeType!==1){continue;}
                 // Cheap pre-judgement before any textContent:
@@ -1088,7 +1112,11 @@ final class RootViewController: UIViewController {
         // Make WKWebView present the same UA as a real Safari tab.
         webView.customUserAgent = nil
         webView.configuration.applicationNameForUserAgent = Self.safariUA
+        // Web Inspector only in debug builds; a release shell
+        // does not need the inspectable surface (or its cost).
+        #if DEBUG
         if #available(iOS 16.4, *) { webView.isInspectable = true }
+        #endif
 
         webView.scrollView.refreshControl = refreshControl
         refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
@@ -1104,7 +1132,12 @@ final class RootViewController: UIViewController {
         progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] web, _ in
             guard let self else { return }
             let p = Float(web.estimatedProgress)
-            self.progressBar.setProgress(p, animated: true)
+            // No per-tick animation (each one spins up a fresh
+            // UIView animation); skip sub-1% deltas entirely.
+            if p < 1.0, abs(p - self.progressBar.progress) < 0.01 {
+                return
+            }
+            self.progressBar.setProgress(p, animated: false)
             self.progressBar.isHidden = p >= 1.0
         }
     }
@@ -1667,7 +1700,12 @@ extension RootViewController: WKNavigationDelegate {
         let key = ObjectIdentifier(download)
         downloadObservations[key] = download.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
             DispatchQueue.main.async {
-                self?.progressBar.setProgress(Float(progress.fractionCompleted), animated: true)
+                guard let self else { return }
+                let p = Float(progress.fractionCompleted)
+                if p < 1.0, abs(p - self.progressBar.progress) < 0.01 {
+                    return
+                }
+                self.progressBar.setProgress(p, animated: false)
             }
         }
     }
