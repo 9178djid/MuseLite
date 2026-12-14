@@ -4,6 +4,7 @@ import Network
 import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
+import SafariServices
 
 /// Full-screen WKWebView shell around https://muse.ai
 /// Persistent cookie store -> you log in once, session survives relaunch.
@@ -1533,14 +1534,35 @@ final class RootViewController: UIViewController {
     }
 
     private func openExternally(_ url: URL) {
-        // Leave the app: hand the URL to iOS, which opens it in
-        // Safari (or the user's default browser / a universal-link
-        // app such as GitHub). Deliberately NOT SFSafariViewController
-        // -- that is the in-app browser sheet the user asked to get
-        // rid of. iOS offers no API to force Safari specifically.
+        // User-selectable (native settings, persisted in
+        // UserDefaults; default Safari app):
+        //  - .safari: hand the URL to iOS, which opens it in Safari
+        //    (or the default browser / a universal-link app such as
+        //    GitHub). iOS offers no API to force Safari specifically.
+        //  - .inApp: SFSafariViewController sheet inside MuseLite.
+        // Non-web schemes (tel:/mailto:) always leave the app.
+        let scheme = (url.scheme ?? "").lowercased()
+        if ExternalLinkMode.current == .inApp
+            && (scheme == "http" || scheme == "https") {
+            let safari = SFSafariViewController(url: url)
+            safari.preferredControlTintColor = .systemBlue
+            present(safari, animated: true)
+            return
+        }
         if UIApplication.shared.canOpenURL(url) {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
+    }
+
+    private func openNativeSettings() {
+        let settings = ExternalLinkSettingsViewController()
+        let nav = UINavigationController(rootViewController: settings)
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
     }
 }
 
@@ -1868,6 +1890,11 @@ extension RootViewController: WKUIDelegate {
                 // drives the page UI instead of navigating.
                 completionHandler(nil)
                 self.openUsageSettings()
+            case .settings:
+                // Not a file pick either: cancel the open panel,
+                // then show the native settings sheet.
+                completionHandler(nil)
+                self.openNativeSettings()
             }
         }
         menu.show(in: view)
@@ -2006,7 +2033,7 @@ final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UIN
 /// Tap outside to dismiss. Uses system materials for dark mode.
 final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
-    enum Choice { case camera, photos, files, quota }
+    enum Choice { case camera, photos, files, quota, settings }
     var onSelect: ((Choice?) -> Void)?
 
     private let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
@@ -2049,6 +2076,7 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         stack.addArrangedSubview(makeRow(icon: "photo.on.rectangle", title: "照片", choice: .photos))
         stack.addArrangedSubview(makeRow(icon: "doc", title: "文件", choice: .files))
         stack.addArrangedSubview(makeRow(icon: "gauge.with.dots.needle.50percent", title: "额度", choice: .quota))
+        stack.addArrangedSubview(makeRow(icon: "gearshape", title: "设置", choice: .settings))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2136,5 +2164,94 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
             self.removeFromSuperview()
             callback?(choice)
         }
+    }
+}
+
+// MARK: - Native settings (external link mode)
+
+/// How external links open. Persisted in UserDefaults, read on
+/// each tap only -- no observers, no polling (heat fix).
+enum ExternalLinkMode: String {
+    case safari   // Safari app (default)
+    case inApp    // SFSafariViewController sheet inside MuseLite
+
+    private static let key = "muselite.externalLinkMode"
+
+    static var current: ExternalLinkMode {
+        get {
+            ExternalLinkMode(
+                rawValue: UserDefaults.standard.string(forKey: key) ?? ""
+            ) ?? .safari
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: key)
+        }
+    }
+}
+
+final class ExternalLinkSettingsViewController: UITableViewController {
+
+    private let modes: [(mode: ExternalLinkMode, title: String, detail: String)] = [
+        (.safari, "Safari 应用", "跳出 MuseLite，在 Safari 打开（装了对应 App 时 iOS 可能跳该 App）"),
+        (.inApp, "内置浏览器", "不离开 MuseLite，在 App 内弹窗口打开")
+    ]
+
+    init() {
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "设置"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .done, target: self,
+            action: #selector(doneTapped))
+        tableView.register(UITableViewCell.self,
+                           forCellReuseIdentifier: "mode")
+    }
+
+    @objc private func doneTapped() {
+        dismiss(animated: true)
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int { 1 }
+
+    override func tableView(_ tableView: UITableView,
+                            numberOfRowsInSection section: Int) -> Int {
+        modes.count
+    }
+
+    override func tableView(_ tableView: UITableView,
+                            titleForHeaderInSection section: Int) -> String? {
+        "外链打开方式"
+    }
+
+    override func tableView(_ tableView: UITableView,
+                            titleForFooterInSection section: Int) -> String? {
+        "点 GitHub 等外部链接时用哪种方式打开。空间内部跳转、登录和附件下载不受影响。"
+    }
+
+    override func tableView(_ tableView: UITableView,
+                            cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(
+            withIdentifier: "mode", for: indexPath)
+        let item = modes[indexPath.row]
+        var content = cell.defaultContentConfiguration()
+        content.text = item.title
+        content.secondaryText = item.detail
+        content.secondaryTextProperties.color = .secondaryLabel
+        cell.contentConfiguration = content
+        cell.accessoryType = item.mode == ExternalLinkMode.current
+            ? .checkmark : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView,
+                            didSelectRowAt indexPath: IndexPath) {
+        ExternalLinkMode.current = modes[indexPath.row].mode
+        tableView.deselectRow(at: indexPath, animated: true)
+        tableView.reloadData()
     }
 }
