@@ -20,49 +20,21 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: MuseLite
-    dependencies:
-      - target: MuseQuotaWidget
-        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.qaq60.muselite
         PRODUCT_NAME: Muse
-        MARKETING_VERSION: "1.1.14"
-        CURRENT_PROJECT_VERSION: "25"
+        MARKETING_VERSION: "1.1.13"
+        CURRENT_PROJECT_VERSION: "24"
         INFOPLIST_FILE: MuseLite/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CODE_SIGN_ENTITLEMENTS: MuseLite/MuseLite.entitlements
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
         ENABLE_BITCODE: NO
         SUPPORTS_MACCATALYST: NO
-
-  MuseQuotaWidget:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "17.0"
-    sources:
-      - path: MuseQuotaWidget
-      - path: MuseLite/QuotaShared.swift
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.qaq60.muselite.widget
-        PRODUCT_NAME: MuseQuotaWidget
-        MARKETING_VERSION: "1.1.14"
-        CURRENT_PROJECT_VERSION: "25"
-        INFOPLIST_FILE: MuseQuotaWidget/Info.plist
-        GENERATE_INFOPLIST_FILE: NO
-        TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_ENTITLEMENTS: MuseQuotaWidget/MuseQuotaWidget.entitlements
-        CODE_SIGNING_ALLOWED: NO
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGN_IDENTITY: ""
-        ENABLE_BITCODE: NO
-        SUPPORTS_MACCATALYST: NO
-        SKIP_INSTALL: YES
 
 schemes:
   MuseLite:
