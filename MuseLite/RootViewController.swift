@@ -146,8 +146,13 @@ final class RootViewController: UIViewController {
               for(var j=0;j<added.length;j++){
                 var n=added[j];
                 if(n.nodeType!==1){continue;}
-                if((n.matches&&n.matches(sel))
-                   ||(n.querySelector&&n.querySelector(sel))){
+                if(n.matches&&n.matches(sel)){relevant=true;break;}
+                // Leaf / code nodes cannot contain an editable
+                // descendant; skip the subtree selector scan that
+                // streaming markdown otherwise triggers constantly.
+                if(n.childElementCount===0){continue;}
+                if(n.tagName==='PRE'||n.tagName==='CODE'){continue;}
+                if(n.querySelector&&n.querySelector(sel)){
                   relevant=true; break;
                 }
               }
@@ -230,10 +235,22 @@ final class RootViewController: UIViewController {
               if(cs.position==='fixed'
                  &&!(r.width>=vw*0.98&&r.height>=vh*0.98)){return true;}
               if(cs.position==='sticky'&&r.height<=160){return true;}
-              if(r.height<=200&&n.querySelector
+              if(r.height<=200&&r.width>=vw*0.8&&n!==el&&n.querySelector
                  &&n.querySelector('textarea,input,[contenteditable="true"]')
-                 &&n!==el){return true;}
+                 ){return true;}
               n=n.parentElement; depth++;
+            }
+            return false;
+          }
+          // At least 2 non-space chars of text, without building the
+          // element's whole textContent string (a long message made
+          // every tap concatenate its full subtree, twice).
+          function hasText(el){
+            var walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+            var node, seen=0;
+            while((node=walker.nextNode())){
+              seen+=(node.nodeValue||'').trim().length;
+              if(seen>=2){return true;}
             }
             return false;
           }
@@ -261,8 +278,7 @@ final class RootViewController: UIViewController {
               var radius=parseFloat(cs.borderTopLeftRadius)||0;
               var bg=cs.backgroundColor;
               var hasBg=bg&&bg!=='transparent'&&bg!=='rgba(0, 0, 0, 0)';
-              var text=(el.textContent||'').trim();
-              if(radius>=10&&hasBg&&text.length>=2
+              if(radius>=10&&hasBg&&hasText(el)
                  &&r.width>=vw*0.12&&r.width<=vw*0.97
                  &&r.height>=28&&r.height<=vh*0.75
                  &&(cs.position==='static'||cs.position==='relative')
@@ -275,8 +291,17 @@ final class RootViewController: UIViewController {
             }
             return null;
           }
+          // pointerdown and touchstart both fire for one tap, and
+          // both must be stopped (the page may listen to either),
+          // but bubbleOf() only needs to run once per tap.
+          var lastPress={target:null,at:0,bubble:false};
           function onPress(e){
-            if(bubbleOf(e.target)){
+            var now=Date.now();
+            if(lastPress.target!==e.target||now-lastPress.at>300){
+              lastPress={target:e.target,at:now,
+                bubble:!!bubbleOf(e.target)};
+            }
+            if(lastPress.bubble){
               e.stopPropagation();
               e.stopImmediatePropagation();
             }
@@ -300,6 +325,7 @@ final class RootViewController: UIViewController {
           function hasExactLabels(el,set){
             var leaves=el.querySelectorAll('*'), found={};
             for(var i=0;i<leaves.length;i++){
+              if(leaves[i].childElementCount>0){continue;}
               var txt=(leaves[i].textContent||'').trim();
               if(set.indexOf(txt)>=0){found[txt]=true;}
             }
@@ -334,19 +360,53 @@ final class RootViewController: UIViewController {
           // Event-driven, NOT a 400ms interval: hidePageMenu walks
           // every text node in the document, so polling it 2.5x/sec
           // over a long chat was the shell's biggest heat source.
-          // The page menu only appears after a long press, so check
-          // a few times right after a press/contextmenu instead.
-          var menuTimers=[];
-          function scheduleMenuCheck(){
-            menuTimers.forEach(clearTimeout); menuTimers=[];
-            [350,700,1200].forEach(function(ms){
-              menuTimers.push(setTimeout(hidePageMenu,ms));
-            });
+          // The page menu only appears after a long press, so a
+          // plain tap / scroll schedules nothing at all, and a held
+          // press gets exactly one walk (was three per tap).
+          var menuTimer=null, pressAt=0, pressX=0, pressY=0;
+          function armMenuCheck(delay){
+            if(menuTimer){clearTimeout(menuTimer);}
+            menuTimer=setTimeout(function(){
+              menuTimer=null; hidePageMenu();
+            },delay);
           }
-          document.addEventListener('pointerdown',scheduleMenuCheck,true);
-          document.addEventListener('touchstart',scheduleMenuCheck,
+          function pressStart(e){
+            var t=e.touches?e.touches[0]:e;
+            if(!t){return;}
+            var now=Date.now();
+            if(now-pressAt<300){return;}  // pointer+touch duplicate
+            pressAt=now; pressX=t.clientX; pressY=t.clientY;
+            armMenuCheck(750);
+          }
+          function pressEnd(){
+            // Released quickly: a tap, no menu is coming.
+            if(menuTimer&&Date.now()-pressAt<400){
+              clearTimeout(menuTimer); menuTimer=null;
+            }
+          }
+          function pressMove(e){
+            var t=e.touches?e.touches[0]:e;
+            if(!t||!menuTimer){return;}
+            if(Math.abs(t.clientX-pressX)+Math.abs(t.clientY-pressY)>12){
+              clearTimeout(menuTimer); menuTimer=null;  // scrolling
+            }
+          }
+          document.addEventListener('pointerdown',pressStart,true);
+          document.addEventListener('touchstart',pressStart,
             {capture:true,passive:true});
-          document.addEventListener('contextmenu',scheduleMenuCheck,true);
+          document.addEventListener('pointerup',pressEnd,true);
+          document.addEventListener('pointercancel',pressEnd,true);
+          document.addEventListener('touchend',pressEnd,
+            {capture:true,passive:true});
+          document.addEventListener('touchcancel',pressEnd,
+            {capture:true,passive:true});
+          document.addEventListener('pointermove',pressMove,
+            {capture:true,passive:true});
+          document.addEventListener('touchmove',pressMove,
+            {capture:true,passive:true});
+          document.addEventListener('contextmenu',function(){
+            armMenuCheck(300);
+          },true);
         })();
         """
         controller.addUserScript(WKUserScript(source: selectable,
@@ -536,22 +596,36 @@ final class RootViewController: UIViewController {
             return false;
           }
           function update(){setHidden(keyboardUp()||spaceOpen());}
+          // Resize fires in bursts (keyboard animation); coalesce
+          // to one trailing update instead of a DOM scan per tick.
+          var updateTimer=null;
+          function updateSoon(){
+            if(updateTimer){return;}
+            updateTimer=setTimeout(function(){
+              updateTimer=null; update();
+            },80);
+          }
           document.addEventListener('focusin',function(){setTimeout(update,50);},true);
           document.addEventListener('focusout',function(){setTimeout(update,50);},true);
           if(window.visualViewport){
-            window.visualViewport.addEventListener('resize',update);
+            window.visualViewport.addEventListener('resize',updateSoon);
           }
-          window.addEventListener('resize',update);
+          window.addEventListener('resize',updateSoon);
           // Only react to mutations that can change spaceOpen():
           // an iframe/dialog appearing or disappearing. Streaming
           // text mutations (constant while a reply generates) used
           // to re-run update() every 300ms for nothing -- heat.
           var pending=false;
+          // Cached so the scroll handler never queries the DOM:
+          // refreshed only when an iframe/dialog actually changes.
+          var hasIframe=!!document.querySelector('iframe');
           function spaceRelevant(node){
             if(!node||node.nodeType!==1){return false;}
             if(node.tagName==='IFRAME'){return true;}
             if(node.matches&&node.matches(
               '[role="dialog"],[aria-modal="true"]')){return true;}
+            if(node.childElementCount===0){return false;}
+            if(node.tagName==='PRE'||node.tagName==='CODE'){return false;}
             return !!(node.querySelector
               &&node.querySelector('iframe,[role="dialog"]'));
           }
@@ -567,20 +641,22 @@ final class RootViewController: UIViewController {
               }
             }
             if(!relevant){return;}
+            hasIframe=!!document.querySelector('iframe');
             pending=true;
             setTimeout(function(){pending=false;update();},300);
           });
           obs.observe(document.documentElement,{childList:true,subtree:true});
           // A large inline embed can scroll in/out of the spaceOpen
           // geometry without any DOM change; re-check on scroll,
-          // but only when an iframe exists at all.
+          // but only when an iframe exists at all (cached flag --
+          // querying per scroll tick taxed every chat scroll).
           var scrollPending=false;
           document.addEventListener('scroll',function(){
             if(scrollPending){return;}
-            if(!applied&&!document.querySelector('iframe')){return;}
+            if(!applied&&!hasIframe){return;}
             scrollPending=true;
             setTimeout(function(){scrollPending=false;update();},300);
-          },true);
+          },{capture:true,passive:true});
           // Safety net without polling: re-check when the page
           // becomes visible again, so the nav is never left hidden
           // after returning to the app. (Was setInterval 1000ms --
@@ -715,6 +791,9 @@ final class RootViewController: UIViewController {
           }
           var obs=new MutationObserver(function(muts){
             if(tracking){return;}
+            // One budget for the whole batch (was 16 per added
+            // node): a streaming burst cannot multiply the scan.
+            var budget={n:96};
             for(var i=0;i<muts.length;i++){
               if(muts[i].type==='characterData'){
                 var v=muts[i].target.nodeValue||'';
@@ -726,8 +805,9 @@ final class RootViewController: UIViewController {
               }
               var added=muts[i].addedNodes;
               for(var j=0;j<added.length;j++){
-                var hit=scan(added[j],{n:16});
+                var hit=scan(added[j],budget);
                 if(hit){arm(hit);return;}
+                if(budget.n<=0){return;}
               }
             }
           });
@@ -834,14 +914,22 @@ final class RootViewController: UIViewController {
             return st;
           }
           function apply(img,st,animate){
+            // Called per touchmove during pinch/pan: only the
+            // transform changes. The static props are set once.
+            if(!img.__mlStyled){
+              img.__mlStyled=true;
+              img.style.setProperty('transform-origin','center center','important');
+              img.style.setProperty('will-change','transform','important');
+              img.style.setProperty('touch-action','none','important');
+            }
+            var tr=animate?'transform 0.2s ease':'none';
+            if(img.__mlTransition!==tr){
+              img.__mlTransition=tr;
+              img.style.setProperty('transition',tr,'important');
+            }
             img.style.setProperty('transform',
               'translate('+st.tx+'px,'+st.ty+'px) scale('+st.scale+')',
               'important');
-            img.style.setProperty('transform-origin','center center','important');
-            img.style.setProperty('transition',
-              animate?'transform 0.2s ease':'none','important');
-            img.style.setProperty('will-change','transform','important');
-            img.style.setProperty('touch-action','none','important');
           }
           function clampPan(img,st){
             var maxX=Math.max(0,img.clientWidth*(st.scale-1)/2);
@@ -849,10 +937,19 @@ final class RootViewController: UIViewController {
             st.tx=Math.max(-maxX,Math.min(maxX,st.tx));
             st.ty=Math.max(-maxY,Math.min(maxY,st.ty));
           }
-          function attach(root){
+          function attach(root,img0){
             if(root.__mlZoomAttached){return;}
             root.__mlZoomAttached=true;
             var pinch=null, pan=null, tap=null, lastTapAt=0, lastTapX=0, lastTapY=0;
+            // Cached at touchstart; touchmove must not re-scan the
+            // viewer (querySelectorAll + computed styles per move).
+            var cachedImg=img0||null;
+            function currentImg(refresh){
+              if(refresh||!cachedImg||!cachedImg.isConnected){
+                cachedImg=largestImg(root);
+              }
+              return cachedImg;
+            }
             function onButton(e){
               return !!(e.target&&e.target.closest
                 &&e.target.closest('button,a,[role="button"],input,textarea'));
@@ -863,7 +960,7 @@ final class RootViewController: UIViewController {
             }
             root.addEventListener('touchstart',function(e){
               if(onButton(e)){return;}
-              var img=largestImg(root);
+              var img=currentImg(true);
               if(!img){return;}
               var st=state(root,img);
               if(e.touches.length===2){
@@ -883,7 +980,7 @@ final class RootViewController: UIViewController {
               }
             },{capture:true,passive:false});
             root.addEventListener('touchmove',function(e){
-              var img=largestImg(root);
+              var img=currentImg(false);
               if(!img){return;}
               var st=state(root,img);
               if(pinch&&e.touches.length===2){
@@ -910,7 +1007,7 @@ final class RootViewController: UIViewController {
               // scale==1 single touch: untouched, page swipe navigates.
             },{capture:true,passive:false});
             function endTouch(e){
-              var img=largestImg(root);
+              var img=currentImg(false);
               if(!img){pinch=null;pan=null;tap=null;return;}
               var st=state(root,img);
               if(pinch){
@@ -966,9 +1063,9 @@ final class RootViewController: UIViewController {
           function patch(){
             lockViewport();
             var found=findViewer();
-            if(!found){return;}
+            if(!found){return false;}
             hideArrows(found.root,found.img);
-            attach(found.root);
+            attach(found.root,found.img);
             if(!found.root.__mlArrowObs){
               var root=found.root;
               var obs=new MutationObserver(function(){
@@ -978,12 +1075,20 @@ final class RootViewController: UIViewController {
               obs.observe(root,{childList:true,subtree:true});
               root.__mlArrowObs=obs;
             }
+            return true;
           }
           // Event-driven only: patch right after an image tap opens the
           // viewer (a few one-shot checks while it mounts), never polling.
           document.addEventListener('click',function(e){
             if(e.target&&e.target.closest&&e.target.closest('img')){
-              [80,350,800].forEach(function(ms){setTimeout(patch,ms);});
+              // Stop as soon as the viewer is patched: findViewer
+              // scans every img, so the old fixed 3 checks paid
+              // that scan 3x per image tap.
+              setTimeout(function(){
+                if(!patch()){setTimeout(function(){
+                  if(!patch()){setTimeout(patch,450);}
+                },270);}
+              },80);
             }
           },true);
           // No patch() on load/pageshow: the viewer cannot be open
@@ -1037,21 +1142,51 @@ final class RootViewController: UIViewController {
               &&cs.visibility!=='hidden';
           }
           var retryLabels={'Try again':1,'Retry':1,'重试':1,'再试一次':1};
+          function isErrorTitle(el){
+            var txt=(el.textContent||'').trim();
+            return txt==='Application Error'||txt==='应用程序错误';
+          }
           function findRetry(){
+            // Fast path: the error title as a heading/alert, then
+            // the retry button inside its (small) container. The
+            // fallback below scans every button and concatenates
+            // ancestor textContent -- on a long chat that built
+            // huge strings on every pageshow/visibility check.
+            var heads=document.querySelectorAll(
+              'h1,h2,h3,[role="alert"]');
+            for(var h=0;h<heads.length;h++){
+              if(!isErrorTitle(heads[h])){continue;}
+              var box=heads[h].parentElement, depth=0;
+              while(box&&depth<6){
+                var cand=box.querySelectorAll(
+                  'button,a,[role="button"]');
+                for(var c=0;c<cand.length;c++){
+                  if(retryLabels[(cand[c].textContent||'').trim()]
+                     &&visible(cand[c])){return cand[c];}
+                }
+                if(box===document.body){break;}
+                box=box.parentElement; depth++;
+              }
+              break;  // fall through to the fallback scan
+            }
             var btns=document.querySelectorAll('button,a,[role="button"]');
             for(var i=0;i<btns.length;i++){
               var el=btns[i];
+              if(el.childElementCount>2){continue;}
               if(!retryLabels[(el.textContent||'').trim()]){continue;}
               if(!visible(el)){continue;}
               // Must sit inside an Application Error screen, not be some
-              // unrelated retry control in the chat UI.
-              var n=el, depth=0;
-              while(n&&depth<8){
-                var txt=n.textContent||'';
-                if(txt.indexOf('Application Error')>=0
-                   ||txt.indexOf('应用程序错误')>=0){return el;}
+              // unrelated retry control in the chat UI. The error
+              // card is small; never concatenate a big subtree.
+              var n=el, depth2=0;
+              while(n&&depth2<8){
+                if(n.childElementCount<=24){
+                  var txt=n.textContent||'';
+                  if(txt.indexOf('Application Error')>=0
+                     ||txt.indexOf('应用程序错误')>=0){return el;}
+                }
                 if(n===document.body){break;}
-                n=n.parentElement; depth++;
+                n=n.parentElement; depth2++;
               }
             }
             return null;
@@ -1073,7 +1208,11 @@ final class RootViewController: UIViewController {
             // try again a few times; the cap above stops any loop.
             schedule(Math.min(30000,3000*Math.pow(2,s.n-1)));
           }
+          var lastCheckAt=0;
           function check(){
+            var now=Date.now();
+            if(now-lastCheckAt<1000){return;}
+            lastCheckAt=now;
             if(!findRetry()){return;}
             if(!navigator.onLine){return;}
             schedule(1200);
@@ -1089,6 +1228,29 @@ final class RootViewController: UIViewController {
               for(var j=0;j<added.length;j++){
                 var n=added[j];
                 if(n.nodeType!==1){continue;}
+                // Cheap pre-judgement before any textContent:
+                // message-content tags and big subtrees are not
+                // the (small) error card. textContent on a big
+                // added subtree concatenates it all, per streaming
+                // chunk -- that was the expensive part, and the
+                // old length check ran only after paying it.
+                var tag=n.tagName;
+                if(tag==='P'||tag==='PRE'||tag==='CODE'||tag==='LI'
+                   ||tag==='BLOCKQUOTE'||tag==='TD'||tag==='TH'
+                   ||tag==='A'||tag==='BUTTON'||tag==='IMG'
+                   ||tag==='SVG'||tag==='INPUT'||tag==='TEXTAREA'){
+                  continue;
+                }
+                if(n.childElementCount>8){
+                  // Big wrapper: only a heading/alert title inside
+                  // counts (selector scan, no string building).
+                  var heads=n.querySelectorAll
+                    ?n.querySelectorAll('h1,h2,h3,[role="alert"]'):[];
+                  for(var h=0;h<heads.length;h++){
+                    if(isErrorTitle(heads[h])){check();return;}
+                  }
+                  continue;
+                }
                 var txt=n.textContent||'';
                 if(txt.length>3000){continue;}
                 if(txt.indexOf('Application Error')>=0
