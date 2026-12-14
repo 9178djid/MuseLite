@@ -1,6 +1,6 @@
 # MuseLite
 
-一个极简的 **muse.ai** WKWebView 壳——让你在 iOS **17.0 及以上**使用 Meta 的 Muse 个人 AI 助手（官方 `Muse from Meta` App 要求 iOS 18.0，且无法降级；2026 年 12 月起官方 App 还会弹窗要求「最新版本 iOS」，iOS 18.6.2 也被挡在门外）。
+一个极简的 **muse.ai** WKWebView 壳——让你在 **iOS 26 以下**（17.0 及以上）使用 Meta 的 Muse 个人 AI 助手（官方 `Muse from Meta` App 会弹窗要求升级到最新版本 iOS，iOS 18.6.2 也被挡在门外；不想升级系统，就用这个壳）。
 
 这*不是* Meta 官方 App 的修改版，而是一个独立的浏览器壳，加载的是 Muse 官方网页/PWA 版 https://muse.ai 。
 
@@ -16,7 +16,7 @@
 
 | | 官方 App | MuseLite |
 |---|---|---|
-| 最低 iOS | 18.0 | **17.0** |
+| iOS 版本 | 要求升级到最新版（18.6.2 被挡） | **26 以下可用（17.0+）** |
 | 内核 | 原生 | 同样的 WebKit + 同样的 muse.ai PWA 包 |
 | 登录 | Meta 账号 | Meta 账号（保存在 WKWebView 的 cookie 存储里） |
 
@@ -29,7 +29,7 @@ GitHub Actions（`.github/workflows/build.yml`）在每次推送到 `main` 时�
 * 运行环境：`macos-latest`（Xcode 26.6，iOS SDK 26.5），`xcodebuild archive` 且 `CODE_SIGNING_ALLOWED=NO`
 * 产物：`MuseLite-unsigned.ipa` + SHA-256 校验值
 
-## 在 iOS 17 上安装
+## 在 iOS 26 以下安装
 
 1. 从 Actions 产物或 Release 里下载 `MuseLite-unsigned.ipa`。
 2. 用 **Sideloadly**、**AltStore**、**Feather**、**ESign**、全能签等任意签名工具，用自己的 Apple ID / 证书签名安装。免费 Apple ID 也可以（7 天刷新一次）。
