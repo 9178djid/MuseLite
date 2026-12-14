@@ -176,24 +176,247 @@ final class RootViewController: UIViewController {
         controller.addUserScript(WKUserScript(source: enterKey,
                                               injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true))
-        // Long-press menu: intentionally NOT intercepted.
-        // muse.ai's own long-press menu is the bottom sheet the
-        // user asked for (reaction row / 回复 / 复制 / 共享页面,
-        // like iMessage/ChatGPT), and only the page can actually
-        // post a reaction or a reply -- a shell-drawn copy of that
-        // sheet could not. Earlier builds suppressed it (capture-
-        // phase pointerdown/touchstart stopPropagation inside
-        // bubbles, contextmenu preventDefault, plus a fallback
-        // hider that walked every text node looking for the menu)
-        // to re-enable partial text selection with the native
-        // copy callout instead. That also made the menu appear
-        // inconsistently: bubbles the detector missed still got
-        // the page sheet, detected ones got the system menu.
-        // Removing the suppression restores the page sheet for
-        // every message, drops the per-tap bubble detection and
-        // the menu-hider walk entirely (less heat, zero polling),
-        // and trades away partial selection: 复制 in the sheet
-        // copies the whole message, as the page intends.
+        // Partial text selection + no double long-press menu.
+        // muse.ai disables user-select, so long-press only offers
+        // whole-message copy; and its own long-press menu (reactions /
+        // 回复 / 复制 / 共享页面) pops up over the native selection
+        // handles, covering the system copy menu.
+        // Fix, scoped strictly to message bubbles:
+        //  1. CSS re-enables selection on text elements only.
+        //  2. Capture-phase pointerdown/touchstart inside a bubble
+        //     stopPropagation (never preventDefault), so the page's
+        //     long-press timer never starts, while native selection
+        //     and scrolling still work. Click is a separate event and
+        //     is untouched, so taps inside bubbles keep working.
+        //  3. Fallback: if the page menu still appears, hide it --
+        //     matched as a fixed/absolute overlay containing the
+        //     exact 回复/复制/共享页面 rows, never a static bubble.
+        // Bubble detection is deliberately conservative and chrome
+        // (bottom nav, sidebar drawer, header, composer, dialogs,
+        // menus, buttons, links, inputs) is excluded first: an
+        // earlier version stopped touch propagation for every plain
+        // div/span and killed bottom-nav/sidebar taps, whose rows
+        // are plain divs with page-level pointer handlers. Anything
+        // not positively identified as a bubble is left alone.
+        let selectable = """
+        (function(){
+          if(document.getElementById('muselite-selectable')){return;}
+          var s=document.createElement('style');
+          s.id='muselite-selectable';
+          s.textContent=
+            'p,span,li,code,pre,blockquote,td,th,h1,h2,h3,h4,h5,h6{'
+            +'-webkit-user-select:text !important;user-select:text !important;'
+            +'-webkit-touch-callout:default !important;}'
+            +'button,input,textarea,select,a,[role="button"],[role="link"],'
+            +'[role="menu"],[role="menuitem"],[role="dialog"],[role="tab"],'
+            +'[role="listbox"],[role="option"],[tabindex],nav,header,footer,aside{'
+            +'-webkit-user-select:none !important;user-select:none !important;'
+            +'-webkit-touch-callout:none !important;}';
+          (document.head||document.documentElement).appendChild(s);
+          var interactive='a,button,input,textarea,select,label,img,video,svg,'
+            +'[role="button"],[role="link"],[role="menu"],[role="menuitem"],'
+            +'[role="dialog"],[role="tab"],[role="listbox"],[role="option"],'
+            +'[contenteditable="true"],[contenteditable=""]';
+          var chromeSel='nav,header,footer,aside,[role="navigation"],'
+            +'[role="banner"],[role="contentinfo"],[role="complementary"],'
+            +'[role="dialog"],[role="menu"],[role="tablist"]';
+          // App chrome by structure, whatever the markup: bottom tab
+          // bar / composer (short, full-width, flush with viewport
+          // bottom), top bar, sidebar drawer (tall, partial-width,
+          // flush left), and any fixed/sticky overlay that is not a
+          // full-screen app root.
+          function inChrome(el){
+            if(el.closest&&el.closest(chromeSel)){return true;}
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var n=el, depth=0;
+            while(n&&n!==document.body&&n!==document.documentElement&&depth<14){
+              var cs=getComputedStyle(n), r=n.getBoundingClientRect();
+              if(r.width>=vw*0.9&&r.height>=28&&r.height<=120
+                 &&Math.abs(r.bottom-vh)<=6){return true;}
+              if(r.width>=vw*0.9&&r.height>=28&&r.height<=120
+                 &&r.top<=6){return true;}
+              if(r.left<=6&&r.width>=vw*0.55&&r.width<=vw*0.93
+                 &&r.height>=vh*0.85){return true;}
+              if(cs.position==='fixed'
+                 &&!(r.width>=vw*0.98&&r.height>=vh*0.98)){return true;}
+              if(cs.position==='sticky'&&r.height<=160){return true;}
+              if(r.height<=200&&r.width>=vw*0.8&&n!==el&&n.querySelector
+                 &&n.querySelector('textarea,input,[contenteditable="true"]')
+                 ){return true;}
+              n=n.parentElement; depth++;
+            }
+            return false;
+          }
+          // At least 2 non-space chars of text, without building the
+          // element's whole textContent string (a long message made
+          // every tap concatenate its full subtree, twice).
+          function hasText(el){
+            var walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+            var node, seen=0;
+            while((node=walker.nextNode())){
+              seen+=(node.nodeValue||'').trim().length;
+              if(seen>=2){return true;}
+            }
+            return false;
+          }
+          // Positive bubble identification only: a class/id/testid
+          // naming it a message, or a rounded, filled, static/
+          // relative box of bubble proportions holding text.
+          function bubbleOf(t){
+            if(!t||!t.closest||t===document.body){return null;}
+            if(t.closest(interactive)){return null;}
+            if(inChrome(t)){return null;}
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var el=t, depth=0;
+            while(el&&el!==document.body&&depth<10){
+              var cls='';
+              if(el.className){
+                cls=(typeof el.className==='string')?el.className
+                  :(el.className.baseVal||'');
+              }
+              var name=cls+' '+(el.id||'')+' '
+                +(el.getAttribute?(el.getAttribute('data-testid')||''):'')+' '
+                +(el.getAttribute?(el.getAttribute('data-role')||''):'');
+              if(/message|bubble|prose|markdown|chat[-_]?(item|turn|message)/i
+                   .test(name)){return el;}
+              var cs=getComputedStyle(el), r=el.getBoundingClientRect();
+              var radius=parseFloat(cs.borderTopLeftRadius)||0;
+              var bg=cs.backgroundColor;
+              var hasBg=bg&&bg!=='transparent'&&bg!=='rgba(0, 0, 0, 0)';
+              if(radius>=10&&hasBg&&hasText(el)
+                 &&r.width>=vw*0.12&&r.width<=vw*0.97
+                 &&r.height>=28&&r.height<=vh*0.75
+                 &&(cs.position==='static'||cs.position==='relative')
+                 &&el.querySelector('p,span,li,code,pre,blockquote,'
+                   +'h1,h2,h3,h4,h5,h6,td,th')
+                 &&!el.querySelector('textarea,input,[contenteditable="true"]')){
+                return el;
+              }
+              el=el.parentElement; depth++;
+            }
+            return null;
+          }
+          // pointerdown and touchstart both fire for one tap, and
+          // both must be stopped (the page may listen to either),
+          // but bubbleOf() only needs to run once per tap.
+          var lastPress={target:null,at:0,bubble:false};
+          function onPress(e){
+            var now=Date.now();
+            if(lastPress.target!==e.target||now-lastPress.at>300){
+              lastPress={target:e.target,at:now,
+                bubble:!!bubbleOf(e.target)};
+            }
+            if(lastPress.bubble){
+              e.stopPropagation();
+              e.stopImmediatePropagation();
+            }
+          }
+          document.addEventListener('pointerdown',onPress,true);
+          document.addEventListener('touchstart',onPress,
+            {capture:true,passive:true});
+          document.addEventListener('contextmenu',function(e){
+            var t=e.target;
+            if(t&&t.closest&&t.closest(interactive)){return;}
+            if(inChrome(t)){return;}
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+          },true);
+          // Fallback menu hider. The page menu is an overlay card
+          // with exact-label rows; a message merely discussing
+          // 回复/复制/共享页面 is static and never matches.
+          var labelSets=[['回复','复制','共享页面'],
+                         ['Reply','Copy','Share page']];
+          function hasExactLabels(el,set){
+            var leaves=el.querySelectorAll('*'), found={};
+            for(var i=0;i<leaves.length;i++){
+              if(leaves[i].childElementCount>0){continue;}
+              var txt=(leaves[i].textContent||'').trim();
+              if(set.indexOf(txt)>=0){found[txt]=true;}
+            }
+            return set.every(function(x){return found[x];});
+          }
+          function hidePageMenu(){
+            if(!document.body){return;}
+            var walker=document.createTreeWalker(
+              document.body,NodeFilter.SHOW_TEXT);
+            var node;
+            while((node=walker.nextNode())){
+              var txt=node.nodeValue||'';
+              if(txt.indexOf('共享页面')<0
+                 &&txt.indexOf('Share page')<0){continue;}
+              var el=node.parentElement, depth=0;
+              while(el&&el!==document.body&&depth<8){
+                var cs=getComputedStyle(el);
+                var r=el.getBoundingClientRect();
+                var overlay=cs.position==='fixed'
+                  ||cs.position==='absolute';
+                if(overlay&&r.width>0&&r.width<=window.innerWidth*0.95
+                   &&r.height>0&&r.height<=window.innerHeight*0.7
+                   &&labelSets.some(function(set){
+                       return hasExactLabels(el,set);})){
+                  el.style.setProperty('display','none','important');
+                  return;
+                }
+                el=el.parentElement; depth++;
+              }
+            }
+          }
+          // Event-driven, NOT a 400ms interval: hidePageMenu walks
+          // every text node in the document, so polling it 2.5x/sec
+          // over a long chat was the shell's biggest heat source.
+          // The page menu only appears after a long press, so a
+          // plain tap / scroll schedules nothing at all, and a held
+          // press gets exactly one walk (was three per tap).
+          var menuTimer=null, pressAt=0, pressX=0, pressY=0;
+          function armMenuCheck(delay){
+            if(menuTimer){clearTimeout(menuTimer);}
+            menuTimer=setTimeout(function(){
+              menuTimer=null; hidePageMenu();
+            },delay);
+          }
+          function pressStart(e){
+            var t=e.touches?e.touches[0]:e;
+            if(!t){return;}
+            var now=Date.now();
+            if(now-pressAt<300){return;}  // pointer+touch duplicate
+            pressAt=now; pressX=t.clientX; pressY=t.clientY;
+            armMenuCheck(750);
+          }
+          function pressEnd(){
+            // Released quickly: a tap, no menu is coming.
+            if(menuTimer&&Date.now()-pressAt<400){
+              clearTimeout(menuTimer); menuTimer=null;
+            }
+          }
+          function pressMove(e){
+            var t=e.touches?e.touches[0]:e;
+            if(!t||!menuTimer){return;}
+            if(Math.abs(t.clientX-pressX)+Math.abs(t.clientY-pressY)>12){
+              clearTimeout(menuTimer); menuTimer=null;  // scrolling
+            }
+          }
+          document.addEventListener('pointerdown',pressStart,true);
+          document.addEventListener('touchstart',pressStart,
+            {capture:true,passive:true});
+          document.addEventListener('pointerup',pressEnd,true);
+          document.addEventListener('pointercancel',pressEnd,true);
+          document.addEventListener('touchend',pressEnd,
+            {capture:true,passive:true});
+          document.addEventListener('touchcancel',pressEnd,
+            {capture:true,passive:true});
+          document.addEventListener('pointermove',pressMove,
+            {capture:true,passive:true});
+          document.addEventListener('touchmove',pressMove,
+            {capture:true,passive:true});
+          document.addEventListener('contextmenu',function(){
+            armMenuCheck(300);
+          },true);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: selectable,
+                                              injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true))
         // Hide the bottom tab bar while the keyboard is up or a space
         // (web artifact) is open. With the keyboard it otherwise sits
         // between the composer and the keyboard wasting space; with a
