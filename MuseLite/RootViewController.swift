@@ -39,16 +39,16 @@ final class RootViewController: UIViewController {
     // cold start, and a long background stay can get the web
     // content process jetsammed, so returning used to show a
     // blank white page (plus the progress bar) while it reloads.
-    // The cover hides both: plain branded overlay on cold start,
-    // a snapshot of the last painted page + a reconnect pill on
-    // foreground recovery / shell-initiated reloads. Removed on
-    // first paint / didFinish, or when the foreground probe
-    // confirms the page is alive. One-shot failsafe only -- no
-    // polling, per the v1.1.0 heat fix. The snapshot is captured
-    // on foreground return and released with the cover, never
-    // held across the background stay (a full-screen bitmap
-    // would raise jetsam risk, the opposite of keep-alive;
-    // WKWebView has no supported background keep-alive anyway).
+    // The cover hides both, in one plain style everywhere
+    // (cold start, foreground recovery, shell-initiated
+    // reloads): white background, centered spinner, "Muse"
+    // below it. Removed on first paint / didFinish, or when
+    // the foreground probe confirms the page is alive.
+    // One-shot failsafe only -- no polling, per the v1.1.0
+    // heat fix. No snapshot is held across the background
+    // stay (a full-screen bitmap would raise jetsam risk,
+    // the opposite of keep-alive; WKWebView has no supported
+    // background keep-alive anyway).
     private var coverOverlay: UIView?
     private var coverFailsafe: DispatchWorkItem?
     private var coverFailsafeRearms = 0
@@ -67,7 +67,7 @@ final class RootViewController: UIViewController {
         loadHome()
         configureChrome()
         configureRecovery()
-        showCoverOverlay(snapshot: false, message: "Muse", failsafeAfter: 8)
+        showCoverOverlay(failsafeAfter: 8)
         Self.cleanStaleTempDirs()
     }
 
@@ -89,12 +89,14 @@ final class RootViewController: UIViewController {
         }
     }
 
-    private func showCoverOverlay(snapshot: Bool, message: String,
-                                  failsafeAfter: TimeInterval = 15) {
+    private func showCoverOverlay(failsafeAfter: TimeInterval = 15) {
         guard coverOverlay == nil else { return }
         let overlay = UIView()
         overlay.translatesAutoresizingMaskIntoConstraints = false
-        overlay.backgroundColor = .systemBackground
+        // Always the plain white style, even in dark mode:
+        // white background, gray spinner, "Muse" below it.
+        overlay.backgroundColor = .white
+        overlay.overrideUserInterfaceStyle = .light
         view.addSubview(overlay)
         NSLayoutConstraint.activate([
             overlay.topAnchor.constraint(equalTo: view.topAnchor),
@@ -102,69 +104,25 @@ final class RootViewController: UIViewController {
             overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
-        // Snapshot of the last painted frame, when there is one:
-        // the user keeps seeing their chat instead of a white
-        // page while the reload runs underneath. If the content
-        // process already died the snapshot is blank, so callers
-        // in that path pass snapshot: false and get the plain
-        // branded cover. Either way the pill says what is
-        // happening, so a blank snapshot never reads as a hang.
-        var hasSnapshot = false
-        if snapshot, webView.bounds.width > 0,
-           let snap = webView.snapshotView(afterScreenUpdates: false) {
-            snap.frame = webView.frame
-            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            overlay.addSubview(snap)
-            hasSnapshot = true
-        }
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.color = UIColor(white: 0.55, alpha: 1)
         spinner.startAnimating()
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = message
-        label.font = .systemFont(ofSize: 15, weight: .semibold)
-        label.textColor = .secondaryLabel
-        if hasSnapshot {
-            // Small pill over the snapshot, bottom center, clear
-            // of the composer it floats above.
-            let pill = UIVisualEffectView(
-                effect: UIBlurEffect(style: .systemThinMaterial))
-            pill.translatesAutoresizingMaskIntoConstraints = false
-            pill.layer.cornerRadius = 20
-            pill.clipsToBounds = true
-            pill.contentView.addSubview(spinner)
-            pill.contentView.addSubview(label)
-            overlay.addSubview(pill)
-            NSLayoutConstraint.activate([
-                pill.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-                pill.bottomAnchor.constraint(
-                    equalTo: overlay.safeAreaLayoutGuide.bottomAnchor,
-                    constant: -24),
-                pill.heightAnchor.constraint(equalToConstant: 40),
-                spinner.leadingAnchor.constraint(
-                    equalTo: pill.contentView.leadingAnchor, constant: 14),
-                spinner.centerYAnchor.constraint(
-                    equalTo: pill.contentView.centerYAnchor),
-                label.leadingAnchor.constraint(
-                    equalTo: spinner.trailingAnchor, constant: 8),
-                label.trailingAnchor.constraint(
-                    equalTo: pill.contentView.trailingAnchor, constant: -14),
-                label.centerYAnchor.constraint(
-                    equalTo: pill.contentView.centerYAnchor)
-            ])
-        } else {
-            overlay.addSubview(spinner)
-            overlay.addSubview(label)
-            NSLayoutConstraint.activate([
-                spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-                spinner.centerYAnchor.constraint(
-                    equalTo: overlay.centerYAnchor, constant: -18),
-                label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-                label.topAnchor.constraint(
-                    equalTo: spinner.bottomAnchor, constant: 12)
-            ])
-        }
+        label.text = "Muse"
+        label.font = .systemFont(ofSize: 17, weight: .medium)
+        label.textColor = UIColor(white: 0.55, alpha: 1)
+        overlay.addSubview(spinner)
+        overlay.addSubview(label)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            spinner.centerYAnchor.constraint(
+                equalTo: overlay.centerYAnchor, constant: -18),
+            label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            label.topAnchor.constraint(
+                equalTo: spinner.bottomAnchor, constant: 12)
+        ])
         coverOverlay = overlay
         coverFailsafeRearms = 0
         armCoverFailsafe(after: failsafeAfter)
@@ -1653,7 +1611,7 @@ final class RootViewController: UIViewController {
         if errorView != nil {
             backgroundedAt = nil
             hideError()
-            showCoverOverlay(snapshot: false, message: "重新连接中…")
+            showCoverOverlay()
             loadHome()
             return
         }
@@ -1667,14 +1625,14 @@ final class RootViewController: UIViewController {
         // until didFinish, instead of the white page.
         if Date().timeIntervalSince(since) < 30 {
             if webView.isLoading {
-                showCoverOverlay(snapshot: true, message: "重新连接中…")
+                showCoverOverlay()
             }
             return
         }
         // Cover first, probe second: if the page is alive the
         // probe removes the cover within a frame or two; if it is
         // dead or blank, the reload happens underneath it.
-        showCoverOverlay(snapshot: true, message: "重新连接中…")
+        showCoverOverlay()
         kickReconnect()
     }
 
@@ -1690,7 +1648,7 @@ final class RootViewController: UIViewController {
         guard path.status == .satisfied else { return }
         if errorView != nil {
             hideError()
-            showCoverOverlay(snapshot: false, message: "重新连接中…")
+            showCoverOverlay()
             loadHome()
             return
         }
@@ -1704,7 +1662,7 @@ final class RootViewController: UIViewController {
     /// fine -- reload instead of leaving sends dead.
     private func kickReconnect() {
         guard webView.url != nil else {
-            showCoverOverlay(snapshot: false, message: "重新连接中…")
+            showCoverOverlay()
             loadHome()
             return
         }
@@ -1766,11 +1724,11 @@ final class RootViewController: UIViewController {
     /// message itself is not resent -- same as killing the app, which
     /// was the user's only recovery before.
     private func reloadPreservingDraft() {
-        // Snapshot cover while the reload runs underneath; a
+        // Cover while the reload runs underneath; a
         // no-op if the foreground path already raised one. This
         // also covers stuck-send reloads while active, which
         // used to flash the same white page.
-        showCoverOverlay(snapshot: true, message: "重新连接中…")
+        showCoverOverlay()
         guard webView.url != nil else {
             loadHome()
             return
@@ -2091,11 +2049,9 @@ extension RootViewController: WKNavigationDelegate {
     // Without this the page stays frozen on screen and sends go
     // nowhere until the app is killed manually.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        // Plain cover, not a snapshot: the last painted frame is
-        // gone with the process, a snapshot here would be the
-        // blank page itself. Without the cover this reload is
-        // exactly the white screen seen on foreground return.
-        showCoverOverlay(snapshot: false, message: "重新连接中…")
+        // Cover the reload: without it this is exactly the
+        // bare white screen seen on foreground return.
+        showCoverOverlay()
         if webView.url == nil {
             loadHome()
         } else {
