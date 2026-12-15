@@ -211,6 +211,12 @@ final class RootViewController: UIViewController {
             // past the budget still gets the hint via focusin.
             var budget=200;
             for(var i=0;i<muts.length&&!relevant;i++){
+              // Typing mutates inside the composer on every
+              // keystroke; a new editable never appears inside
+              // another editable, and focusin still applies the
+              // hint on tap. One inherited-property read skips
+              // the whole addedNodes walk for typing batches.
+              if(muts[i].target.isContentEditable){continue;}
               var added=muts[i].addedNodes;
               for(var j=0;j<added.length;j++){
                 if(--budget<0){return;}
@@ -707,6 +713,11 @@ final class RootViewController: UIViewController {
             var relevant=false;
             var budget=200;
             for(var i=0;i<muts.length&&!relevant;i++){
+              // Typing batches land inside the composer; a space
+              // iframe/dialog never appears inside an editable.
+              // Skip before walking added/removed nodes and
+              // running querySelector on each (per keystroke).
+              if(muts[i].target.isContentEditable){continue;}
               var lists=[muts[i].addedNodes,muts[i].removedNodes];
               for(var k=0;k<2&&!relevant;k++){
                 for(var j=0;j<lists[k].length;j++){
@@ -870,6 +881,13 @@ final class RootViewController: UIViewController {
             // node): a streaming burst cannot multiply the scan.
             var budget={n:96};
             for(var i=0;i<muts.length;i++){
+              // Typing fires characterData/childList inside the
+              // composer per keystroke; the stuck-send label
+              // never lives inside an editable (candidate()
+              // already excludes those). Skip before the scan.
+              var tgt=muts[i].target;
+              var tgtEl=tgt.nodeType===1?tgt:tgt.parentElement;
+              if(tgtEl&&tgtEl.isContentEditable){continue;}
               // characterData counts against the same whole-batch
               // budget (was unbounded): streaming text mutations
               // are the biggest batches this observer sees. The
@@ -1417,6 +1435,11 @@ final class RootViewController: UIViewController {
             if(document.hidden){return;}
             var budget=200;
             for(var i=0;i<muts.length;i++){
+              // Typing batches land inside the composer; the
+              // Application Error card never appears inside an
+              // editable. Skip before walking addedNodes and
+              // concatenating their textContent per keystroke.
+              if(muts[i].target.isContentEditable){continue;}
               var added=muts[i].addedNodes;
               for(var j=0;j<added.length;j++){
                 if(--budget<0){return;}

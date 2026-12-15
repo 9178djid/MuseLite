@@ -24,8 +24,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.qaq60.muselite
         PRODUCT_NAME: Muse
-        MARKETING_VERSION: "1.1.15"
-        CURRENT_PROJECT_VERSION: "26"
+        MARKETING_VERSION: "1.1.16"
+        CURRENT_PROJECT_VERSION: "27"
         INFOPLIST_FILE: MuseLite/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
