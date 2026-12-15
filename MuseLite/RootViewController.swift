@@ -35,12 +35,24 @@ final class RootViewController: UIViewController {
     private var lastStuckReloadAt = Date.distantPast
     private var probeGeneration = 0
     private var pendingDraft: String?
-    // Native launch overlay: muse.ai takes ~2s to first paint on
-    // cold start, which used to be a blank white screen. Shown
-    // instantly, removed on first paint / didFinish. One-shot
-    // failsafe only -- no polling, per the v1.1.0 heat fix.
-    private var launchOverlay: UIView?
-    private var launchFailsafe: DispatchWorkItem?
+    // Native cover overlay: muse.ai takes ~2s to first paint on
+    // cold start, and a long background stay can get the web
+    // content process jetsammed, so returning used to show a
+    // blank white page (plus the progress bar) while it reloads.
+    // The cover hides both: plain branded overlay on cold start,
+    // a snapshot of the last painted page + a reconnect pill on
+    // foreground recovery / shell-initiated reloads. Removed on
+    // first paint / didFinish, or when the foreground probe
+    // confirms the page is alive. One-shot failsafe only -- no
+    // polling, per the v1.1.0 heat fix. The snapshot is captured
+    // on foreground return and released with the cover, never
+    // held across the background stay (a full-screen bitmap
+    // would raise jetsam risk, the opposite of keep-alive;
+    // WKWebView has no supported background keep-alive anyway).
+    private var coverOverlay: UIView?
+    private var coverFailsafe: DispatchWorkItem?
+    private var coverFailsafeRearms = 0
+    private var lastBlankReloadAt = Date.distantPast
     // System image preview (QLPreviewController): file handed to
     // QuickLook, deleted when the preview is dismissed.
     private var previewItemURL: URL?
@@ -55,7 +67,7 @@ final class RootViewController: UIViewController {
         loadHome()
         configureChrome()
         configureRecovery()
-        showLaunchOverlay()
+        showCoverOverlay(snapshot: false, message: "Muse", failsafeAfter: 8)
         Self.cleanStaleTempDirs()
     }
 
@@ -77,47 +89,115 @@ final class RootViewController: UIViewController {
         }
     }
 
-    private func showLaunchOverlay() {
+    private func showCoverOverlay(snapshot: Bool, message: String,
+                                  failsafeAfter: TimeInterval = 15) {
+        guard coverOverlay == nil else { return }
         let overlay = UIView()
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.backgroundColor = .systemBackground
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.startAnimating()
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = "Muse"
-        label.font = .systemFont(ofSize: 17, weight: .semibold)
-        label.textColor = .secondaryLabel
-        overlay.addSubview(spinner)
-        overlay.addSubview(label)
         view.addSubview(overlay)
         NSLayoutConstraint.activate([
             overlay.topAnchor.constraint(equalTo: view.topAnchor),
             overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: overlay.centerYAnchor, constant: -18),
-            label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-            label.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12)
+            overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
-        launchOverlay = overlay
-        // One-shot failsafe: never trap the user behind the overlay
-        // if navigation events never arrive (offline, hung load --
-        // the native error view / page error screen takes over).
-        let failsafe = DispatchWorkItem { [weak self] in
-            self?.hideLaunchOverlay()
+        // Snapshot of the last painted frame, when there is one:
+        // the user keeps seeing their chat instead of a white
+        // page while the reload runs underneath. If the content
+        // process already died the snapshot is blank, so callers
+        // in that path pass snapshot: false and get the plain
+        // branded cover. Either way the pill says what is
+        // happening, so a blank snapshot never reads as a hang.
+        var hasSnapshot = false
+        if snapshot, webView.bounds.width > 0,
+           let snap = webView.snapshotView(afterScreenUpdates: false) {
+            snap.frame = webView.frame
+            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.addSubview(snap)
+            hasSnapshot = true
         }
-        launchFailsafe = failsafe
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: failsafe)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = message
+        label.font = .systemFont(ofSize: 15, weight: .semibold)
+        label.textColor = .secondaryLabel
+        if hasSnapshot {
+            // Small pill over the snapshot, bottom center, clear
+            // of the composer it floats above.
+            let pill = UIVisualEffectView(
+                effect: UIBlurEffect(style: .systemThinMaterial))
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            pill.layer.cornerRadius = 20
+            pill.clipsToBounds = true
+            pill.contentView.addSubview(spinner)
+            pill.contentView.addSubview(label)
+            overlay.addSubview(pill)
+            NSLayoutConstraint.activate([
+                pill.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                pill.bottomAnchor.constraint(
+                    equalTo: overlay.safeAreaLayoutGuide.bottomAnchor,
+                    constant: -24),
+                pill.heightAnchor.constraint(equalToConstant: 40),
+                spinner.leadingAnchor.constraint(
+                    equalTo: pill.contentView.leadingAnchor, constant: 14),
+                spinner.centerYAnchor.constraint(
+                    equalTo: pill.contentView.centerYAnchor),
+                label.leadingAnchor.constraint(
+                    equalTo: spinner.trailingAnchor, constant: 8),
+                label.trailingAnchor.constraint(
+                    equalTo: pill.contentView.trailingAnchor, constant: -14),
+                label.centerYAnchor.constraint(
+                    equalTo: pill.contentView.centerYAnchor)
+            ])
+        } else {
+            overlay.addSubview(spinner)
+            overlay.addSubview(label)
+            NSLayoutConstraint.activate([
+                spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                spinner.centerYAnchor.constraint(
+                    equalTo: overlay.centerYAnchor, constant: -18),
+                label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                label.topAnchor.constraint(
+                    equalTo: spinner.bottomAnchor, constant: 12)
+            ])
+        }
+        coverOverlay = overlay
+        coverFailsafeRearms = 0
+        armCoverFailsafe(after: failsafeAfter)
     }
 
-    private func hideLaunchOverlay() {
-        launchFailsafe?.cancel()
-        launchFailsafe = nil
-        guard let overlay = launchOverlay else { return }
-        launchOverlay = nil
+    // One-shot failsafe: never trap the user behind the cover if
+    // navigation events never arrive (offline, hung load -- the
+    // native error view / page error screen takes over). While a
+    // load is genuinely still running it re-arms a bounded number
+    // of times instead of revealing the white page mid-reload;
+    // a timer that came due while suspended must not strip the
+    // cover the moment the user returns.
+    private func armCoverFailsafe(after delay: TimeInterval) {
+        coverFailsafe?.cancel()
+        let failsafe = DispatchWorkItem { [weak self] in
+            guard let self, self.coverOverlay != nil else { return }
+            if self.webView.isLoading, self.coverFailsafeRearms < 3 {
+                self.coverFailsafeRearms += 1
+                self.armCoverFailsafe(after: 10)
+                return
+            }
+            self.hideCoverOverlay()
+        }
+        coverFailsafe = failsafe
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay,
+                                      execute: failsafe)
+    }
+
+    private func hideCoverOverlay() {
+        coverFailsafe?.cancel()
+        coverFailsafe = nil
+        guard let overlay = coverOverlay else { return }
+        coverOverlay = nil
         UIView.animate(withDuration: 0.2, animations: {
             overlay.alpha = 0
         }, completion: { _ in
@@ -1541,6 +1621,13 @@ final class RootViewController: UIViewController {
         NotificationCenter.default.addObserver(
             self, selector: #selector(appBackgrounded),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
+        // willEnterForeground fires before the return animation
+        // completes, so the cover + probe start that much sooner;
+        // didBecomeActive is the backstop. handleForegroundReturn
+        // consumes backgroundedAt, so the second call is a no-op.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(appBecameActive),
             name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -1554,17 +1641,40 @@ final class RootViewController: UIViewController {
         backgroundedAt = Date()
     }
 
+    @objc private func appWillEnterForeground() {
+        handleForegroundReturn()
+    }
+
     @objc private func appBecameActive() {
+        handleForegroundReturn()
+    }
+
+    private func handleForegroundReturn() {
         if errorView != nil {
+            backgroundedAt = nil
             hideError()
+            showCoverOverlay(snapshot: false, message: "重新连接中…")
             loadHome()
             return
         }
-        // Short app switches leave the socket alone; a longer stay in
-        // the background is when it dies silently.
-        guard let since = backgroundedAt,
-              Date().timeIntervalSince(since) >= 30 else { return }
+        guard let since = backgroundedAt else { return }
         backgroundedAt = nil
+        // Short app switches leave the socket alone; a longer stay
+        // in the background is when it (or the whole content
+        // process) dies silently. A short switch that still finds
+        // a main-frame load running -- e.g. the process was
+        // jetsammed and is already reloading -- gets the cover
+        // until didFinish, instead of the white page.
+        if Date().timeIntervalSince(since) < 30 {
+            if webView.isLoading {
+                showCoverOverlay(snapshot: true, message: "重新连接中…")
+            }
+            return
+        }
+        // Cover first, probe second: if the page is alive the
+        // probe removes the cover within a frame or two; if it is
+        // dead or blank, the reload happens underneath it.
+        showCoverOverlay(snapshot: true, message: "重新连接中…")
         kickReconnect()
     }
 
@@ -1580,6 +1690,7 @@ final class RootViewController: UIViewController {
         guard path.status == .satisfied else { return }
         if errorView != nil {
             hideError()
+            showCoverOverlay(snapshot: false, message: "重新连接中…")
             loadHome()
             return
         }
@@ -1592,27 +1703,74 @@ final class RootViewController: UIViewController {
     /// content process is hung or gone while the page still looks
     /// fine -- reload instead of leaving sends dead.
     private func kickReconnect() {
-        guard webView.url != nil else { return }
-        guard Date().timeIntervalSince(lastKickAt) > 10 else { return }
+        guard webView.url != nil else {
+            showCoverOverlay(snapshot: false, message: "重新连接中…")
+            loadHome()
+            return
+        }
+        // Throttled: a probe/reload just ran, so a cover raised
+        // for this return has nothing to wait for.
+        guard Date().timeIntervalSince(lastKickAt) > 10 else {
+            if !webView.isLoading { hideCoverOverlay() }
+            return
+        }
         lastKickAt = Date()
         probeGeneration += 1
         let generation = probeGeneration
-        webView.evaluateJavaScript(
-            "window.dispatchEvent(new Event('online'));document.readyState"
-        ) { [weak self] _, _ in
+        // Alive-and-painted check, not just readyState: after a
+        // long background stay the process can survive while the
+        // SPA remounts to a blank white root, which the old
+        // readyState probe happily confirmed as healthy. A real
+        // Muse screen (chat, login, space chrome) always has an
+        // interactive element; a blank root has none. One bounded
+        // selector scan per return, no polling.
+        let probe = "window.dispatchEvent(new Event('online'));"
+            + "(function(){var b=document.body;if(!b)return 'blank';"
+            + "return b.querySelector('textarea,[contenteditable],nav,"
+            + "header,main,button,a,input')?'ok':'blank';})()"
+        webView.evaluateJavaScript(probe) { [weak self] result, error in
             guard let self, generation == self.probeGeneration else { return }
             self.probeGeneration += 1  // answered: cancel the timeout
+            // A reload is already running (content process was
+            // terminated and is recovering): keep the cover until
+            // didFinish / first paint, do not pile on a second one.
+            if self.webView.isLoading { return }
+            if error == nil, (result as? String) == "ok" {
+                self.hideCoverOverlay()
+            } else {
+                // JS error (process gone) or a blank root: reload
+                // now instead of waiting out the probe timeout.
+                self.reloadAfterBlankProbe()
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, generation == self.probeGeneration else { return }
+            if self.webView.isLoading { return }
             self.reloadPreservingDraft()
         }
+    }
+
+    /// Blank/dead page on foreground return. Throttled so a page
+    /// that stays blank for a legitimate reason (slow mount on a
+    /// bad network) cannot loop reloads on every app switch.
+    private func reloadAfterBlankProbe() {
+        guard Date().timeIntervalSince(lastBlankReloadAt) > 60 else {
+            hideCoverOverlay()
+            return
+        }
+        lastBlankReloadAt = Date()
+        reloadPreservingDraft()
     }
 
     /// Reload, keeping whatever is typed in the composer. The stuck
     /// message itself is not resent -- same as killing the app, which
     /// was the user's only recovery before.
     private func reloadPreservingDraft() {
+        // Snapshot cover while the reload runs underneath; a
+        // no-op if the foreground path already raised one. This
+        // also covers stuck-send reloads while active, which
+        // used to flash the same white page.
+        showCoverOverlay(snapshot: true, message: "重新连接中…")
         guard webView.url != nil else {
             loadHome()
             return
@@ -1900,25 +2058,27 @@ final class RootViewController: UIViewController {
 extension RootViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        // First paint check, one-shot per launch: after two frames
-        // the page has painted something, so drop the overlay and
-        // let the page's own loading UI show. didFinish is the
-        // fallback if this never confirms.
-        guard launchOverlay != nil else { return }
+        // First paint check: after two frames, if the page has
+        // painted a real screen (interactive element present --
+        // a blank SPA root has children but nothing to show),
+        // drop the cover and let the page's own loading UI show.
+        // didFinish is the fallback if this never confirms.
+        guard coverOverlay != nil else { return }
         webView.callAsyncJavaScript(
             "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
-            + "return !!(document.body && document.body.children.length);",
+            + "return !!(document.body && document.body.querySelector("
+            + "'textarea,[contenteditable],nav,header,main,button,a,input'));",
             arguments: [:], in: nil, in: .page
         ) { [weak self] result in
             if case .success(let value) = result,
                (value as? Bool) == true {
-                self?.hideLaunchOverlay()
+                self?.hideCoverOverlay()
             }
         }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        hideLaunchOverlay()
+        hideCoverOverlay()
         hideError()
         progressBar.isHidden = true
         if let draft = pendingDraft, !draft.isEmpty {
@@ -1931,6 +2091,11 @@ extension RootViewController: WKNavigationDelegate {
     // Without this the page stays frozen on screen and sends go
     // nowhere until the app is killed manually.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Plain cover, not a snapshot: the last painted frame is
+        // gone with the process, a snapshot here would be the
+        // blank page itself. Without the cover this reload is
+        // exactly the white screen seen on foreground return.
+        showCoverOverlay(snapshot: false, message: "重新连接中…")
         if webView.url == nil {
             loadHome()
         } else {
@@ -1949,7 +2114,7 @@ extension RootViewController: WKNavigationDelegate {
     private func handleFailure(_ error: Error) {
         let ns = error as NSError
         if ns.code == NSURLErrorCancelled { return }
-        hideLaunchOverlay()
+        hideCoverOverlay()
         progressBar.isHidden = true
         showError("Couldn't reach Muse.\nCheck your connection and try again.")
     }
