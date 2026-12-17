@@ -1895,7 +1895,10 @@ final class RootViewController: UIViewController {
     /// So drive the page UI in a chain: bottom-nav menu -> 设置 ->
     /// 通用 -> usage/subscription row. Purely additive clicks; if
     /// any step is not found the user is left on that layer,
-    /// nothing is navigated away.
+    /// nothing is navigated away. Each tap is verified against
+    /// the next layer actually appearing and re-tapped a bounded
+    /// number of times if it was swallowed (first-open sheet
+    /// animation / page load; verified on device 2026-12-17).
     private func openUsageSettings() {
         let js = """
         (function(){
@@ -1916,9 +1919,14 @@ final class RootViewController: UIViewController {
                   bubbles:true,cancelable:true,clientX:x,clientY:y}));
               });
           }
-          // Smallest visible element whose own text is exactly `text`.
+          // Smallest visible element whose own text is exactly
+          // `text`, preferring one fully inside the viewport: a
+          // duplicate row parked off-screen (kept mounted behind
+          // the sheet) would swallow the tap without navigating.
           function byText(text){
             var best=null, bestArea=Infinity;
+            var bestIn=null, bestInArea=Infinity;
+            var vh=window.innerHeight, vw=window.innerWidth;
             var all=document.body.querySelectorAll('*');
             for(var i=0;i<all.length;i++){
               var el=all[i];
@@ -1927,8 +1935,18 @@ final class RootViewController: UIViewController {
               if(!visible(el)){continue;}
               var r=el.getBoundingClientRect(), area=r.width*r.height;
               if(area<bestArea){bestArea=area;best=el;}
+              if(r.top>=0&&r.bottom<=vh&&r.left>=0&&r.right<=vw
+                  &&area<bestInArea){
+                bestInArea=area;bestIn=el;
+              }
             }
-            return best;
+            return bestIn||best;
+          }
+          function anyText(texts){
+            for(var i=0;i<texts.length;i++){
+              if(byText(texts[i])){return true;}
+            }
+            return false;
           }
           function tapRow(texts){
             for(var i=0;i<texts.length;i++){
@@ -1940,23 +1958,63 @@ final class RootViewController: UIViewController {
             }
             return false;
           }
-          // Poll for a row, tap it when it appears, then run next().
-          // Gives up silently after ~3s, leaving the user on
-          // whatever layer was reached -- never a dead end.
-          function pollTap(texts,next){
-            var tries=0;
+          // Poll for a row and tap it, but do not assume the tap
+          // landed: on first open the settings sheet is still
+          // animating and its page chunk still loading, so a tap
+          // can be swallowed (verified on device: quota landed
+          // on the settings list, needed a manual 通用 tap, and
+          // only worked one-tap afterwards). When `isDone` is
+          // given, keep checking it and re-tap at most every
+          // ~750ms until it holds. One-shot and bounded (~4.5s);
+          // nothing keeps running after success or timeout, so
+          // the no-standing-polling heat rule is untouched.
+          // Without `isDone` this is the old single-tap poll.
+          function pollTap(texts,next,isDone){
+            var tries=0, lastTap=-99, tapped=false;
             var timer=setInterval(function(){
               tries++;
-              if(tapRow(texts)){
+              if(isDone&&isDone()){
                 clearInterval(timer);
                 if(next){setTimeout(next,350);}
-              }else if(tries>=20){
+                return;
+              }
+              if(tries-lastTap>=5&&tapRow(texts)){
+                lastTap=tries;
+                tapped=true;
+                if(!isDone){
+                  clearInterval(timer);
+                  if(next){setTimeout(next,350);}
+                  return;
+                }
+              }
+              if(tries>=30){
                 clearInterval(timer);
+                // Proceed anyway after a tap: the next layer may
+                // be showing without a marker isDone recognises
+                // (e.g. settings remembered 通用). If no tap was
+                // ever made, stay on the layer reached.
+                if(tapped&&next){next();}
               }
             },150);
           }
           var usageTexts=['用量','订阅','额度','计划','Usage',
             'Subscription','Plan','Credits','Billing'];
+          // Rows that exist only on the settings list itself.
+          var listTexts=['浏览器','连接器','钱包','数据控制',
+            'Browser','Connectors','Wallet','Data controls'];
+          function settingsOpen(){
+            return anyText(['通用','General'])
+              ||anyText(listTexts)||anyText(usageTexts);
+          }
+          var sawList=false;
+          function generalOpen(){
+            if(anyText(listTexts)){sawList=true;return false;}
+            if(anyText(usageTexts)){return true;}
+            // The list was showing and its rows are gone: the
+            // tap landed and 通用 replaced it (its usage card
+            // may carry no exact usage/plan row text).
+            return sawList;
+          }
           // Settings list has no usage card (verified on device):
           // it is one level deeper, under 通用/General. Chain:
           // 设置 -> 通用 -> usage/subscription row, so the user
@@ -1964,10 +2022,10 @@ final class RootViewController: UIViewController {
           function afterSettings(){
             pollTap(['通用','General'],function(){
               pollTap(usageTexts,null);
-            });
+            },generalOpen);
           }
-          if(tapRow(['设置','Settings'])){
-            setTimeout(afterSettings,350);
+          if(byText('设置')||byText('Settings')){
+            pollTap(['设置','Settings'],afterSettings,settingsOpen);
             return 'already-open';
           }
           // Bottom tab bar: fixed/absolute, full-width, short, flush
@@ -1994,7 +2052,7 @@ final class RootViewController: UIViewController {
           var menu=menuButton();
           if(!menu){return 'no-menu';}
           tap(menu.closest('a,button,[role="button"]')||menu);
-          pollTap(['设置','Settings'],afterSettings);
+          pollTap(['设置','Settings'],afterSettings,settingsOpen);
           return 'menu-tapped';
         })();
         """
