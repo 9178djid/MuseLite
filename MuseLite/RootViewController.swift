@@ -1919,13 +1919,45 @@ final class RootViewController: UIViewController {
                   bubbles:true,cancelable:true,clientX:x,clientY:y}));
               });
           }
+          // Is this element inside a sheet/dialog overlay (the
+          // 标签页 menu, the settings list, 通用), as opposed to
+          // chat content behind it? Chat text pollutes every
+          // marker word: a conversation about 额度 contains
+          // exact-text 额度 elements, which made the checks
+          // below report "already in 通用" before 设置 was ever
+          // tapped, so quota did nothing in that side chat
+          // while working in the main chat (verified on
+          // device 2026-12-18).
+          function inSheet(el){
+            if(el.closest&&el.closest(
+                '[role="dialog"],[role="menu"],[aria-modal="true"]')){
+              return true;
+            }
+            var vw=window.innerWidth, vh=window.innerHeight;
+            var n=el.parentElement, depth=0;
+            while(n&&n!==document.body&&depth<14){
+              var cs=getComputedStyle(n);
+              if(cs.position==='fixed'||cs.position==='absolute'){
+                var r=n.getBoundingClientRect();
+                if(r.width>=vw*0.5&&r.height>=160
+                    &&!(r.width>=vw*0.98&&r.height>=vh*0.98)){
+                  return true;
+                }
+              }
+              n=n.parentElement; depth++;
+            }
+            return false;
+          }
           // Smallest visible element whose own text is exactly
-          // `text`, preferring one fully inside the viewport: a
-          // duplicate row parked off-screen (kept mounted behind
-          // the sheet) would swallow the tap without navigating.
-          function byText(text){
+          // `text`. Sheet elements win over chat content, then
+          // fully-in-viewport over off-screen duplicates (kept
+          // mounted behind the sheet, they swallow taps).
+          // With sheetOnly, chat content never counts at all:
+          // that is what the layer markers below use.
+          function byText(text,sheetOnly){
             var best=null, bestArea=Infinity;
             var bestIn=null, bestInArea=Infinity;
+            var bestSheet=null, bestSheetArea=Infinity;
             var vh=window.innerHeight, vw=window.innerWidth;
             var all=document.body.querySelectorAll('*');
             for(var i=0;i<all.length;i++){
@@ -1934,23 +1966,27 @@ final class RootViewController: UIViewController {
               if((el.textContent||'').trim()!==text){continue;}
               if(!visible(el)){continue;}
               var r=el.getBoundingClientRect(), area=r.width*r.height;
+              var sheet=inSheet(el);
+              if(sheetOnly&&!sheet){continue;}
               if(area<bestArea){bestArea=area;best=el;}
-              if(r.top>=0&&r.bottom<=vh&&r.left>=0&&r.right<=vw
-                  &&area<bestInArea){
-                bestInArea=area;bestIn=el;
+              if(r.top>=0&&r.bottom<=vh&&r.left>=0&&r.right<=vw){
+                if(area<bestInArea){bestInArea=area;bestIn=el;}
+                if(sheet&&area<bestSheetArea){
+                  bestSheetArea=area;bestSheet=el;
+                }
               }
             }
-            return bestIn||best;
+            return bestSheet||bestIn||best;
           }
-          function anyText(texts){
+          function anyText(texts,sheetOnly){
             for(var i=0;i<texts.length;i++){
-              if(byText(texts[i])){return true;}
+              if(byText(texts[i],sheetOnly)){return true;}
             }
             return false;
           }
-          function tapRow(texts){
+          function tapRow(texts,sheetOnly){
             for(var i=0;i<texts.length;i++){
-              var row=byText(texts[i]);
+              var row=byText(texts[i],sheetOnly);
               if(row){
                 tap(row.closest('a,button,[role="button"]')||row);
                 return true;
@@ -1969,7 +2005,7 @@ final class RootViewController: UIViewController {
           // nothing keeps running after success or timeout, so
           // the no-standing-polling heat rule is untouched.
           // Without `isDone` this is the old single-tap poll.
-          function pollTap(texts,next,isDone){
+          function pollTap(texts,next,isDone,sheetOnly){
             var tries=0, lastTap=-99, tapped=false;
             var timer=setInterval(function(){
               tries++;
@@ -1978,7 +2014,7 @@ final class RootViewController: UIViewController {
                 if(next){setTimeout(next,350);}
                 return;
               }
-              if(tries-lastTap>=5&&tapRow(texts)){
+              if(tries-lastTap>=5&&tapRow(texts,sheetOnly)){
                 lastTap=tries;
                 tapped=true;
                 if(!isDone){
@@ -2002,14 +2038,16 @@ final class RootViewController: UIViewController {
           // Rows that exist only on the settings list itself.
           var listTexts=['浏览器','连接器','钱包','数据控制',
             'Browser','Connectors','Wallet','Data controls'];
+          // Layer markers count sheet content only; the same
+          // words inside chat messages must not fake a layer.
           function settingsOpen(){
-            return anyText(['通用','General'])
-              ||anyText(listTexts)||anyText(usageTexts);
+            return anyText(['通用','General'],true)
+              ||anyText(listTexts,true)||anyText(usageTexts,true);
           }
           var sawList=false;
           function generalOpen(){
-            if(anyText(listTexts)){sawList=true;return false;}
-            if(anyText(usageTexts)){return true;}
+            if(anyText(listTexts,true)){sawList=true;return false;}
+            if(anyText(usageTexts,true)){return true;}
             // The list was showing and its rows are gone: the
             // tap landed and 通用 replaced it (its usage card
             // may carry no exact usage/plan row text).
@@ -2021,10 +2059,11 @@ final class RootViewController: UIViewController {
           // lands on the usage percentage directly.
           function afterSettings(){
             pollTap(['通用','General'],function(){
-              pollTap(usageTexts,null);
+              // Sheet only: never tap a 额度 word in chat text.
+              pollTap(usageTexts,null,null,true);
             },generalOpen);
           }
-          if(byText('设置')||byText('Settings')){
+          if(byText('设置',true)||byText('Settings',true)){
             pollTap(['设置','Settings'],afterSettings,settingsOpen);
             return 'already-open';
           }
