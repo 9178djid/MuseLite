@@ -1978,9 +1978,22 @@ final class RootViewController: UIViewController {
             }
             return bestSheet||bestIn||best;
           }
+          // One DOM pass for the whole marker set, not one pass
+          // per word: this runs every 150ms while a layer is
+          // loading, and a long chat has thousands of elements.
+          // Same result as checking each word in turn; the
+          // verified re-tap logic is untouched.
           function anyText(texts,sheetOnly){
-            for(var i=0;i<texts.length;i++){
-              if(byText(texts[i],sheetOnly)){return true;}
+            var want={};
+            for(var i=0;i<texts.length;i++){want[texts[i]]=true;}
+            var all=document.body.querySelectorAll('*');
+            for(var j=0;j<all.length;j++){
+              var el=all[j];
+              if(el.children.length>2){continue;}
+              if(!want[(el.textContent||'').trim()]){continue;}
+              if(!visible(el)){continue;}
+              if(sheetOnly&&!inSheet(el)){continue;}
+              return true;
             }
             return false;
           }
@@ -2041,8 +2054,8 @@ final class RootViewController: UIViewController {
           // Layer markers count sheet content only; the same
           // words inside chat messages must not fake a layer.
           function settingsOpen(){
-            return anyText(['通用','General'],true)
-              ||anyText(listTexts,true)||anyText(usageTexts,true);
+            return anyText(['通用','General'].concat(listTexts)
+              .concat(usageTexts),true);
           }
           var sawList=false;
           function generalOpen(){
