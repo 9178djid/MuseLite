@@ -2379,7 +2379,17 @@ extension RootViewController: WKUIDelegate {
                  initiatedByFrame frame: WKFrameInfo,
                  type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        decisionHandler(.prompt)
+        // Grant muse.ai directly. With .prompt the page got a
+        // denial with no system dialog and showed "allow the
+        // microphone in your browser site settings" -- settings
+        // a shell app does not have (verified on device); the
+        // user had to enable the mic in iOS Settings by hand.
+        // App-level TCC still prompts on first use and stays
+        // revocable in iOS Settings; other origins get nothing.
+        // Exact hosts only, not every *.muse.ai subdomain.
+        let trusted = origin.host == "muse.ai"
+            || origin.host == "www.muse.ai"
+        decisionHandler(trusted ? .grant : .deny)
     }
 
     @available(iOS 18.4, *)
