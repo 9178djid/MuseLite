@@ -2723,23 +2723,179 @@ final class PhotoPickerDelegate: NSObject, PHPickerViewControllerDelegate {
         picker.dismiss(animated: true)
         guard !results.isEmpty else { completion(nil); return }
         let group = DispatchGroup()
-        var urls: [URL] = []
+        // Keep the user's selection order even though loads
+        // finish out of order.
+        var slots: [URL?] = Array(repeating: nil, count: results.count)
         let lock = NSLock()
-        for result in results {
-            let provider = result.itemProvider
-            guard let typeId = provider.registeredTypeIdentifiers.first else { continue }
+        for (index, result) in results.enumerated() {
             group.enter()
-            provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
-                defer { group.leave() }
-                guard let url else { return }
-                let dest = DocumentPickerDelegate.uploadTempURL(name: url.lastPathComponent)
-                try? FileManager.default.copyItem(at: url, to: dest)
-                lock.lock(); urls.append(dest); lock.unlock()
+            load(result.itemProvider) { url in
+                lock.lock(); slots[index] = url; lock.unlock()
+                group.leave()
             }
         }
         group.notify(queue: .main) { [completion] in
+            let urls = slots.compactMap { $0 }
             completion(urls.isEmpty ? nil : urls)
         }
+    }
+
+    /// Load one picked asset, trying representations in order
+    /// until one yields a real file. The old code tried only
+    /// the first registered type and silently dropped the
+    /// asset when that load failed (verified on device:
+    /// restored photos and photos shot while cabled to a PC
+    /// would not upload, ever, while retakes worked), and it
+    /// handed WKWebView the destination URL even when the
+    /// copy had failed. Original representation first, so
+    /// quality is untouched when it works; fallbacks only
+    /// run after a failure. No compression or transcoding
+    /// is forced on videos.
+    private func load(_ provider: NSItemProvider,
+                      finish: @escaping (URL?) -> Void) {
+        let registered = provider.registeredTypeIdentifiers
+        func conforms(_ id: String, _ type: UTType) -> Bool {
+            UTType(id)?.conforms(to: type) ?? false
+        }
+        // A Live Photo carries a paired movie; never let it be
+        // classified as a plain video.
+        let isLivePhoto = registered.contains {
+            $0.hasPrefix("com.apple.live-photo")
+        }
+        let isVideo = !isLivePhoto && (registered.first.map {
+            conforms($0, .movie) || conforms($0, .video)
+        } ?? false)
+        var candidates: [String] = []
+        func add(_ id: String) {
+            if !candidates.contains(id) { candidates.append(id) }
+        }
+        if isVideo {
+            registered.filter {
+                conforms($0, .movie) || conforms($0, .video)
+            }.forEach(add)
+            [UTType.mpeg4Movie, .quickTimeMovie, .movie]
+                .forEach { add($0.identifier) }
+        } else {
+            // Image types only: this also skips a Live Photo's
+            // bundle/package representation if it comes first.
+            registered.filter { conforms($0, .image) }.forEach(add)
+            [UTType.jpeg, .png, .heic, .heif, .image]
+                .forEach { add($0.identifier) }
+        }
+        if candidates.isEmpty { registered.forEach(add) }
+        loadFile(provider, candidates: candidates, index: 0,
+                 isVideo: isVideo, finish: finish)
+    }
+
+    private func loadFile(_ provider: NSItemProvider,
+                          candidates: [String], index: Int,
+                          isVideo: Bool,
+                          finish: @escaping (URL?) -> Void) {
+        guard index < candidates.count else {
+            // Every file representation failed. Images get one
+            // last data-based attempt; videos do not, loading
+            // one into memory could be hundreds of MB.
+            if isVideo { finish(nil) }
+            else { loadImageData(provider, index: 0, finish: finish) }
+            return
+        }
+        let typeId = candidates[index]
+        provider.loadFileRepresentation(
+            forTypeIdentifier: typeId) { [weak self] url, _ in
+            guard let self else { finish(nil); return }
+            if let url, let dest = Self.copyVerified(url, typeId: typeId) {
+                finish(dest)
+            } else {
+                self.loadFile(provider, candidates: candidates,
+                              index: index + 1, isVideo: isVideo,
+                              finish: finish)
+            }
+        }
+    }
+
+    private func loadImageData(_ provider: NSItemProvider,
+                               index: Int,
+                               finish: @escaping (URL?) -> Void) {
+        // Concrete types only, so the file extension always
+        // matches the bytes actually written.
+        let types: [UTType] = [.jpeg, .png]
+        guard index < types.count else {
+            loadImageObject(provider, finish: finish)
+            return
+        }
+        let type = types[index]
+        provider.loadDataRepresentation(
+            forTypeIdentifier: type.identifier) { [weak self] data, _ in
+            guard let self else { finish(nil); return }
+            if let data, !data.isEmpty {
+                let ext = type.preferredFilenameExtension ?? "jpg"
+                let dest = DocumentPickerDelegate.uploadTempURL(
+                    name: "IMG_" + UUID().uuidString + "." + ext)
+                if (try? data.write(to: dest)) != nil,
+                   Self.isUsableFile(dest) {
+                    finish(dest)
+                    return
+                }
+            }
+            self.loadImageData(provider, index: index + 1,
+                               finish: finish)
+        }
+    }
+
+    private func loadImageObject(_ provider: NSItemProvider,
+                                 finish: @escaping (URL?) -> Void) {
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            finish(nil); return
+        }
+        provider.loadObject(ofClass: UIImage.self) { object, _ in
+            guard let image = object as? UIImage,
+                  let data = image.jpegData(compressionQuality: 0.95)
+            else { finish(nil); return }
+            let dest = DocumentPickerDelegate.uploadTempURL(
+                name: "IMG_" + UUID().uuidString + ".jpg")
+            if (try? data.write(to: dest)) != nil,
+               Self.isUsableFile(dest) {
+                finish(dest)
+            } else {
+                finish(nil)
+            }
+        }
+    }
+
+    /// Copy the representation's temp file (it is deleted when
+    /// the load handler returns) and only report success when
+    /// a non-empty file really landed at the destination.
+    private static func copyVerified(_ url: URL,
+                                     typeId: String) -> URL? {
+        var name = url.lastPathComponent
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        if name.isEmpty { name = "IMG_" + UUID().uuidString }
+        let ext = url.pathExtension.isEmpty
+            ? (UTType(typeId)?.preferredFilenameExtension ?? "")
+            : url.pathExtension.lowercased()
+        if !ext.isEmpty {
+            name = (name as NSString).deletingPathExtension
+                + "." + ext
+        }
+        let dest = DocumentPickerDelegate.uploadTempURL(name: name)
+        do {
+            try FileManager.default.copyItem(at: url, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            return nil
+        }
+        guard isUsableFile(dest) else {
+            try? FileManager.default.removeItem(at: dest)
+            return nil
+        }
+        return dest
+    }
+
+    private static func isUsableFile(_ url: URL) -> Bool {
+        let attrs = try? FileManager.default
+            .attributesOfItem(atPath: url.path)
+        return ((attrs?[.size] as? NSNumber)?.int64Value ?? 0) > 0
     }
 }
 
