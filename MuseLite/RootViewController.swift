@@ -3041,8 +3041,14 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
     var onSelect: ((Choice?) -> Void)?
 
     private let shadowWrap = UIView()
+    // Ultra-thin material + a translucent tint overlay: thick
+    // material read as plain opaque white with no visible
+    // frost (device 2026-12-20, v1.1.23); ultra-thin lets
+    // blurred shapes show through like real glass, and the
+    // tint keeps row text readable over busy chat content.
     private let card = UIVisualEffectView(
-        effect: UIBlurEffect(style: .systemThickMaterial))
+        effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let tint = UIView()
     private let highlight = CAGradientLayer()
 
     init() {
@@ -3076,14 +3082,28 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
             card.leadingAnchor.constraint(equalTo: shadowWrap.leadingAnchor),
             card.trailingAnchor.constraint(equalTo: shadowWrap.trailingAnchor)
         ])
+        tint.translatesAutoresizingMaskIntoConstraints = false
+        tint.isUserInteractionEnabled = false
+        tint.backgroundColor = UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor.black.withAlphaComponent(0.30)
+                : UIColor.white.withAlphaComponent(0.34)
+        }
+        card.contentView.addSubview(tint)
+        NSLayoutConstraint.activate([
+            tint.topAnchor.constraint(equalTo: card.contentView.topAnchor),
+            tint.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor),
+            tint.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor),
+            tint.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor)
+        ])
         // Specular sheen across the top of the glass.
         highlight.colors = [
-            UIColor.white.withAlphaComponent(0.35).cgColor,
+            UIColor.white.withAlphaComponent(0.45).cgColor,
             UIColor.white.withAlphaComponent(0).cgColor
         ]
         highlight.startPoint = CGPoint(x: 0.5, y: 0)
         highlight.endPoint = CGPoint(x: 0.5, y: 0.45)
-        card.contentView.layer.insertSublayer(highlight, at: 0)
+        card.contentView.layer.addSublayer(highlight)
         updateEdgeColor()
 
         let stack = UIStackView()
