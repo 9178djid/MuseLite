@@ -3026,19 +3026,28 @@ final class CameraPickerDelegate: NSObject, UIImagePickerControllerDelegate, UIN
     }
 }
 
-/// Floating attach menu: translucent rounded card anchored
+/// Floating attach menu: liquid-glass style card anchored
 /// above the bottom-left corner, circular icon + label rows.
-/// Tap outside to dismiss. Uses system materials for dark mode.
+/// Tap outside to dismiss. iOS 18 has no UIGlassEffect (that
+/// is iOS 26), so the glass is simulated: thick system
+/// material (thin material let chat text bleed through and
+/// washed the menu out, device 2026-12-20), a specular top
+/// highlight, a bright hairline edge, a real drop shadow on
+/// a wrapper (clipsToBounds on the card killed its own
+/// shadow), and spring show/press motion.
 final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
     enum Choice { case camera, photos, files, quota, settings }
     var onSelect: ((Choice?) -> Void)?
 
-    private let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+    private let shadowWrap = UIView()
+    private let card = UIVisualEffectView(
+        effect: UIBlurEffect(style: .systemThickMaterial))
+    private let highlight = CAGradientLayer()
 
     init() {
         super.init(frame: .zero)
-        backgroundColor = UIColor.black.withAlphaComponent(0.08)
+        backgroundColor = UIColor.black.withAlphaComponent(0.12)
         // Dismiss on background tap only. Without the delegate filter this
         // recognizer also receives taps on the card rows and (with the
         // default cancelsTouchesInView) swallows their touchUpInside,
@@ -3048,26 +3057,45 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         tap.cancelsTouchesInView = false
         addGestureRecognizer(tap)
 
+        shadowWrap.translatesAutoresizingMaskIntoConstraints = false
+        shadowWrap.layer.shadowColor = UIColor.black.cgColor
+        shadowWrap.layer.shadowOpacity = 0.18
+        shadowWrap.layer.shadowRadius = 28
+        shadowWrap.layer.shadowOffset = CGSize(width: 0, height: 12)
+        addSubview(shadowWrap)
+
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.layer.cornerRadius = 28
+        card.layer.cornerRadius = 26
         card.layer.cornerCurve = .continuous
         card.clipsToBounds = true
-        card.layer.shadowColor = UIColor.black.cgColor
-        card.layer.shadowOpacity = 0.12
-        card.layer.shadowRadius = 24
-        card.layer.shadowOffset = CGSize(width: 0, height: 8)
-        addSubview(card)
+        card.layer.borderWidth = 0.5
+        shadowWrap.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: shadowWrap.topAnchor),
+            card.bottomAnchor.constraint(equalTo: shadowWrap.bottomAnchor),
+            card.leadingAnchor.constraint(equalTo: shadowWrap.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: shadowWrap.trailingAnchor)
+        ])
+        // Specular sheen across the top of the glass.
+        highlight.colors = [
+            UIColor.white.withAlphaComponent(0.35).cgColor,
+            UIColor.white.withAlphaComponent(0).cgColor
+        ]
+        highlight.startPoint = CGPoint(x: 0.5, y: 0)
+        highlight.endPoint = CGPoint(x: 0.5, y: 0.45)
+        card.contentView.layer.insertSublayer(highlight, at: 0)
+        updateEdgeColor()
 
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 4
+        stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 10),
-            stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -10),
-            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -10)
+            stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -8)
         ])
 
         stack.addArrangedSubview(makeRow(icon: "camera", title: "摄像头", choice: .camera))
@@ -3079,17 +3107,41 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        highlight.frame = card.bounds
+        shadowWrap.layer.shadowPath = UIBezierPath(
+            roundedRect: shadowWrap.bounds, cornerRadius: 26).cgPath
+    }
+
+    override func traitCollectionDidChange(
+        _ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateEdgeColor()
+    }
+
+    /// Bright hairline edge, like light catching the rim of
+    /// the glass; stronger in light mode, subtler in dark.
+    private func updateEdgeColor() {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        card.layer.borderColor = UIColor.white
+            .withAlphaComponent(dark ? 0.22 : 0.65).cgColor
+    }
+
     private func makeRow(icon: String, title: String, choice: Choice) -> UIControl {
         let row = UIControl()
         row.translatesAutoresizingMaskIntoConstraints = false
-        row.heightAnchor.constraint(equalToConstant: 64).isActive = true
-        row.layer.cornerRadius = 16
+        row.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        row.layer.cornerRadius = 18
         row.layer.cornerCurve = .continuous
 
         let circle = UIView()
         circle.translatesAutoresizingMaskIntoConstraints = false
-        circle.backgroundColor = .secondarySystemFill
-        circle.layer.cornerRadius = 24
+        circle.backgroundColor = .tertiarySystemFill
+        circle.layer.cornerRadius = 20
+        circle.layer.borderWidth = 0.5
+        circle.layer.borderColor = UIColor.white
+            .withAlphaComponent(0.35).cgColor
         circle.isUserInteractionEnabled = false
         row.addSubview(circle)
 
@@ -3102,7 +3154,7 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
         let label = UILabel()
         label.text = title
-        label.font = .systemFont(ofSize: 19)
+        label.font = .systemFont(ofSize: 17)
         label.textColor = .label
         label.translatesAutoresizingMaskIntoConstraints = false
         label.isUserInteractionEnabled = false
@@ -3111,21 +3163,34 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         NSLayoutConstraint.activate([
             circle.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 8),
             circle.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            circle.widthAnchor.constraint(equalToConstant: 48),
-            circle.heightAnchor.constraint(equalToConstant: 48),
+            circle.widthAnchor.constraint(equalToConstant: 40),
+            circle.heightAnchor.constraint(equalToConstant: 40),
             imageView.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
             imageView.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
-            imageView.widthAnchor.constraint(equalToConstant: 22),
-            imageView.heightAnchor.constraint(equalToConstant: 22),
-            label.leadingAnchor.constraint(equalTo: circle.trailingAnchor, constant: 14),
+            imageView.widthAnchor.constraint(equalToConstant: 20),
+            imageView.heightAnchor.constraint(equalToConstant: 20),
+            label.leadingAnchor.constraint(equalTo: circle.trailingAnchor, constant: 12),
             label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor, constant: -16)
         ])
 
         row.addAction(UIAction { [weak self] _ in self?.finish(choice) }, for: .touchUpInside)
-        row.addAction(UIAction { _ in row.backgroundColor = .tertiarySystemFill }, for: .touchDown)
-        row.addAction(UIAction { _ in row.backgroundColor = .clear },
-                      for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        row.addAction(UIAction { _ in
+            row.backgroundColor = .tertiarySystemFill
+            UIView.animate(withDuration: 0.35, delay: 0,
+                           usingSpringWithDamping: 0.7,
+                           initialSpringVelocity: 0.5) {
+                row.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
+            }
+        }, for: .touchDown)
+        row.addAction(UIAction { _ in
+            row.backgroundColor = .clear
+            UIView.animate(withDuration: 0.45, delay: 0,
+                           usingSpringWithDamping: 0.6,
+                           initialSpringVelocity: 0.8) {
+                row.transform = .identity
+            }
+        }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
         return row
     }
 
@@ -3134,15 +3199,18 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         parent.addSubview(self)
         NSLayoutConstraint.activate([
-            card.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            card.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -96),
-            card.widthAnchor.constraint(equalToConstant: 260)
+            shadowWrap.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            shadowWrap.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -96),
+            shadowWrap.widthAnchor.constraint(equalToConstant: 248)
         ])
         alpha = 0
-        card.transform = CGAffineTransform(translationX: 0, y: 12).scaledBy(x: 0.96, y: 0.96)
-        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+        shadowWrap.transform = CGAffineTransform(
+            translationX: 0, y: 16).scaledBy(x: 0.92, y: 0.92)
+        UIView.animate(withDuration: 0.5, delay: 0,
+                       usingSpringWithDamping: 0.78,
+                       initialSpringVelocity: 0.6) {
             self.alpha = 1
-            self.card.transform = .identity
+            self.shadowWrap.transform = .identity
         }
     }
 
@@ -3158,7 +3226,12 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
     private func finish(_ choice: Choice?) {
         let callback = onSelect
         onSelect = nil
-        UIView.animate(withDuration: 0.18, animations: { self.alpha = 0 }) { _ in
+        UIView.animate(withDuration: 0.25, delay: 0,
+                       options: [.curveEaseIn], animations: {
+            self.alpha = 0
+            self.shadowWrap.transform = CGAffineTransform(
+                translationX: 0, y: 10).scaledBy(x: 0.95, y: 0.95)
+        }) { _ in
             self.removeFromSuperview()
             callback?(choice)
         }
