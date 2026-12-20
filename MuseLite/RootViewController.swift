@@ -3200,6 +3200,12 @@ final class ExternalLinkSettingsViewController: UITableViewController {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// Approximate web-data size shown on the clear-cache row,
+    /// measured off-thread when settings opens and after a
+    /// clear. Nil until measured.
+    private var webDataSizeText: String?
+    private var clearingCache = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "设置"
@@ -3208,48 +3214,154 @@ final class ExternalLinkSettingsViewController: UITableViewController {
             action: #selector(doneTapped))
         tableView.register(UITableViewCell.self,
                            forCellReuseIdentifier: "mode")
+        measureWebDataSize()
     }
 
     @objc private func doneTapped() {
         dismiss(animated: true)
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 1 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     override func tableView(_ tableView: UITableView,
                             numberOfRowsInSection section: Int) -> Int {
-        modes.count
+        section == 0 ? modes.count : 1
     }
 
     override func tableView(_ tableView: UITableView,
                             titleForHeaderInSection section: Int) -> String? {
-        "外链打开方式"
+        section == 0 ? "外链打开方式" : "存储"
     }
 
     override func tableView(_ tableView: UITableView,
                             titleForFooterInSection section: Int) -> String? {
-        "点 GitHub 等外部链接时用哪种方式打开。空间内部跳转、登录和附件下载不受影响。"
+        section == 0
+            ? "点 GitHub 等外部链接时用哪种方式打开。空间内部跳转、登录和附件下载不受影响。"
+            : "清理只删图片、视频等网页缓存，保留登录状态和本地数据；之后打开聊天时图片会重新加载。"
     }
 
     override func tableView(_ tableView: UITableView,
                             cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(
             withIdentifier: "mode", for: indexPath)
-        let item = modes[indexPath.row]
         var content = cell.defaultContentConfiguration()
-        content.text = item.title
-        content.secondaryText = item.detail
         content.secondaryTextProperties.color = .secondaryLabel
+        if indexPath.section == 1 {
+            content.text = clearingCache ? "正在清理…" : "清理缓存"
+            content.secondaryText = webDataSizeText.map {
+                "当前网页数据约 \($0)"
+            } ?? "清除图片、视频等网页缓存，保留登录状态"
+            cell.accessoryType = .none
+        } else {
+            let item = modes[indexPath.row]
+            content.text = item.title
+            content.secondaryText = item.detail
+            cell.accessoryType = item.mode == ExternalLinkMode.current
+                ? .checkmark : .none
+        }
         cell.contentConfiguration = content
-        cell.accessoryType = item.mode == ExternalLinkMode.current
-            ? .checkmark : .none
         return cell
     }
 
     override func tableView(_ tableView: UITableView,
                             didSelectRowAt indexPath: IndexPath) {
-        ExternalLinkMode.current = modes[indexPath.row].mode
         tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.section == 1 {
+            confirmClearCache()
+            return
+        }
+        ExternalLinkMode.current = modes[indexPath.row].mode
         tableView.reloadData()
+    }
+
+    // MARK: Clear cache
+
+    /// Cache-only website data types. Cookies, local storage
+    /// and IndexedDB are deliberately kept so the login and
+    /// page state survive; service worker registrations stay
+    /// so the web app does not need to re-register.
+    private static let cacheDataTypes: Set<String> = [
+        WKWebsiteDataTypeDiskCache,
+        WKWebsiteDataTypeMemoryCache,
+        WKWebsiteDataTypeOfflineWebApplicationCache,
+        WKWebsiteDataTypeFetchCache
+    ]
+
+    private func confirmClearCache() {
+        guard !clearingCache else { return }
+        let alert = UIAlertController(
+            title: "清理缓存？",
+            message: "删除图片、视频等网页缓存，保留登录状态。之后打开聊天时图片会重新加载。",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: "清理", style: .default) {
+            [weak self] _ in self?.clearCache()
+        })
+        present(alert, animated: true)
+    }
+
+    private func clearCache() {
+        clearingCache = true
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        URLCache.shared.removeAllCachedResponses()
+        let store = WKWebsiteDataStore.default()
+        store.fetchDataRecords(ofTypes: Self.cacheDataTypes) { records in
+            store.removeData(ofTypes: Self.cacheDataTypes,
+                             for: records) { [weak self] in
+                // Same temp dirs the launch cleanup clears.
+                DispatchQueue.global(qos: .utility).async {
+                    let tmp = FileManager.default.temporaryDirectory
+                    for name in ["MuseLiteDownloads", "MuseLitePreview",
+                                 "MuseLiteUploads"] {
+                        try? FileManager.default.removeItem(
+                            at: tmp.appendingPathComponent(
+                                name, isDirectory: true))
+                    }
+                    DispatchQueue.main.async {
+                        self?.clearingCache = false
+                        self?.measureWebDataSize()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sum of the WebKit/Caches directories in the app
+    /// container, formatted for the row. Approximate (it
+    /// includes kept local data), measured off-thread; this
+    /// runs only when settings opens or after a clear.
+    private func measureWebDataSize() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fm = FileManager.default
+            var total: Int64 = 0
+            if let library = fm.urls(for: .libraryDirectory,
+                                     in: .userDomainMask).first {
+                for name in ["WebKit", "Caches"] {
+                    total += Self.directorySize(
+                        library.appendingPathComponent(
+                            name, isDirectory: true))
+                }
+            }
+            let text = ByteCountFormatter.string(
+                fromByteCount: total, countStyle: .file)
+            DispatchQueue.main.async {
+                self?.webDataSizeText = text
+                self?.tableView.reloadSections(
+                    IndexSet(integer: 1), with: .none)
+            }
+        }
+    }
+
+    private static func directorySize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url, includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            total += Int64((try? file.resourceValues(
+                forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        return total
     }
 }
