@@ -3179,7 +3179,9 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
             row.backgroundColor = .tertiarySystemFill
             UIView.animate(withDuration: 0.35, delay: 0,
                            usingSpringWithDamping: 0.7,
-                           initialSpringVelocity: 0.5) {
+                           initialSpringVelocity: 0.5,
+                           options: [.allowUserInteraction,
+                                     .beginFromCurrentState]) {
                 row.transform = CGAffineTransform(scaleX: 0.97, y: 0.97)
             }
         }, for: .touchDown)
@@ -3187,7 +3189,9 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
             row.backgroundColor = .clear
             UIView.animate(withDuration: 0.45, delay: 0,
                            usingSpringWithDamping: 0.6,
-                           initialSpringVelocity: 0.8) {
+                           initialSpringVelocity: 0.8,
+                           options: [.allowUserInteraction,
+                                     .beginFromCurrentState]) {
                 row.transform = .identity
             }
         }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
@@ -3206,9 +3210,16 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         alpha = 0
         shadowWrap.transform = CGAffineTransform(
             translationX: 0, y: 16).scaledBy(x: 0.92, y: 0.92)
+        // allowUserInteraction + beginFromCurrentState: the
+        // spring must be interruptible — tapping a row or
+        // outside mid-animation responds immediately instead
+        // of waiting for the animation to finish (device
+        // 2026-12-20, v1.1.23).
         UIView.animate(withDuration: 0.5, delay: 0,
                        usingSpringWithDamping: 0.78,
-                       initialSpringVelocity: 0.6) {
+                       initialSpringVelocity: 0.6,
+                       options: [.allowUserInteraction,
+                                 .beginFromCurrentState]) {
             self.alpha = 1
             self.shadowWrap.transform = .identity
         }
@@ -3227,7 +3238,8 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         let callback = onSelect
         onSelect = nil
         UIView.animate(withDuration: 0.25, delay: 0,
-                       options: [.curveEaseIn], animations: {
+                       options: [.curveEaseIn, .allowUserInteraction,
+                                 .beginFromCurrentState], animations: {
             self.alpha = 0
             self.shadowWrap.transform = CGAffineTransform(
                 translationX: 0, y: 10).scaledBy(x: 0.95, y: 0.95)
