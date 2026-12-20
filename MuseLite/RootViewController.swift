@@ -511,6 +511,8 @@ final class RootViewController: UIViewController {
         (function(){
           var records=[];   // {el, prop, value, priority}
           var applied=false;
+          var appliedVvH=0; // visualViewport height when collapse() ran
+          var redoTimer=null; // trailing geometry redo (see setHidden)
           var attemptedAt=0; // last collapse() attempt (throttles full-DOM scan)
           function isEditable(el){
             return el&&(el.tagName==='TEXTAREA'||el.tagName==='INPUT'
@@ -530,7 +532,8 @@ final class RootViewController: UIViewController {
               if(r.value){r.el.style.setProperty(r.prop,r.value,r.priority);}
               else{r.el.style.removeProperty(r.prop);}
             });
-            records=[]; applied=false; attemptedAt=0;
+            records=[]; applied=false; appliedVvH=0; attemptedAt=0;
+            if(redoTimer){clearTimeout(redoTimer); redoTimer=null;}
           }
           function candidates(){
             var out=[], vh=window.innerHeight, vw=window.innerWidth;
@@ -573,6 +576,8 @@ final class RootViewController: UIViewController {
             });
             if(!freed){return;}
             applied=true;
+            appliedVvH=window.visualViewport
+              ?window.visualViewport.height:vh;
             // Trim bottom padding/margin the page reserved for the
             // bar: ancestors of the focused input, plus body/main.
             var trim=[];
@@ -627,6 +632,24 @@ final class RootViewController: UIViewController {
             // (If no candidate was found, applied stays false and
             // the old code rescanned the whole DOM every second.)
             if(on){
+              // Collapse computed against a different viewport
+              // height (keyboard still animating, or a space was
+              // covering the chat) trims/shifts for the wrong
+              // geometry and leaves the composer parked above a
+              // blank strip; applied=true then blocks any fresh
+              // collapse until focus cycles. Redo it once the
+              // height settles somewhere clearly different.
+              var vvH=window.visualViewport
+                ?window.visualViewport.height:window.innerHeight;
+              if(applied&&Math.abs(vvH-appliedVvH)>40&&!redoTimer){
+                // Trailing redo only, once the height settles:
+                // redoing on every animation tick would thrash
+                // restore/collapse full-DOM scans (Gemini review).
+                redoTimer=setTimeout(function(){
+                  redoTimer=null;
+                  if(applied){restoreAll(); setHidden(true);}
+                },200);
+              }
               if(!applied&&Date.now()-attemptedAt>3000){
                 attemptedAt=Date.now(); collapse();
               }
@@ -671,7 +694,20 @@ final class RootViewController: UIViewController {
             }
             return false;
           }
-          function update(){setHidden(keyboardUp()||spaceOpen());}
+          var wasSpace=false;
+          function update(){
+            var sp=spaceOpen();
+            // Space just closed: the collapse state was computed
+            // against the space layout (and possibly elements
+            // React has since replaced). Restore everything and
+            // let setHidden recollapse against the chat layout,
+            // instead of leaving the composer floating above a
+            // blank strip until a message is sent or the
+            // keyboard is re-raised (device 2026-12-20).
+            if(wasSpace&&!sp){restoreAll();}
+            wasSpace=sp;
+            setHidden(keyboardUp()||sp);
+          }
           // Resize fires in bursts (keyboard animation); coalesce
           // to one trailing update instead of a DOM scan per tick.
           var updateTimer=null;
