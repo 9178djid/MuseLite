@@ -879,7 +879,12 @@ final class RootViewController: UIViewController {
             }
             if(stage===0){
               try{window.dispatchEvent(new Event('online'));}catch(e){}
-              timers.push(setTimeout(function(){check(1);},25000));
+              // 正在发送中 total fuse ~30s (15+15): 100s was
+              // worse than killing the app (user 2026-12-21).
+              var slow=tracking
+                &&slowMarkers[(tracking.textContent||'').trim()];
+              timers.push(setTimeout(function(){check(1);},
+                slow?15000:25000));
               return;
             }
             if(!navigator.onLine){
@@ -929,7 +934,7 @@ final class RootViewController: UIViewController {
             tracking=el;
             var slow=slowMarkers[(el.textContent||'').trim()];
             timers.push(setTimeout(function(){check(0);},
-              slow?75000:10000));
+              slow?15000:10000));
           }
           var obs=new MutationObserver(function(muts){
             if(tracking){return;}
