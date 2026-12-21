@@ -3053,7 +3053,10 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
 
     init() {
         super.init(frame: .zero)
-        backgroundColor = UIColor.black.withAlphaComponent(0.12)
+        // No dimming layer: a black scrim read as the whole
+        // screen dropping brightness (device 2026-12-21).
+        // Clear still receives the outside tap for dismissal.
+        backgroundColor = .clear
         // Dismiss on background tap only. Without the delegate filter this
         // recognizer also receives taps on the card rows and (with the
         // default cancelsTouchesInView) swallows their touchUpInside,
@@ -3086,8 +3089,8 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         tint.isUserInteractionEnabled = false
         tint.backgroundColor = UIColor { trait in
             trait.userInterfaceStyle == .dark
-                ? UIColor.black.withAlphaComponent(0.30)
-                : UIColor.white.withAlphaComponent(0.34)
+                ? UIColor.black.withAlphaComponent(0.20)
+                : UIColor.white.withAlphaComponent(0.18)
         }
         card.contentView.addSubview(tint)
         NSLayoutConstraint.activate([
@@ -3126,6 +3129,12 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    // Clear background must still claim outside taps.
+    override func point(inside point: CGPoint,
+                        with event: UIEvent?) -> Bool {
+        bounds.contains(point)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
