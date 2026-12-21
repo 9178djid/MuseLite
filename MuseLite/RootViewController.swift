@@ -80,12 +80,23 @@ final class RootViewController: UIViewController {
     /// (login/cache) and UserDefaults are deliberately kept.
     private static func cleanStaleTempDirs() {
         DispatchQueue.global(qos: .utility).async {
-            let tmp = FileManager.default.temporaryDirectory
-            for name in ["MuseLiteDownloads", "MuseLitePreview",
-                         "MuseLiteUploads"] {
-                try? FileManager.default.removeItem(
-                    at: tmp.appendingPathComponent(name, isDirectory: true))
-            }
+            clearAllTempContents()
+        }
+    }
+
+    /// Everything in tmp is disposable: our download /
+    /// preview / upload copies plus WebKit's own temp
+    /// files. Clearing only our three named dirs left
+    /// 1.28 GB behind (device storage breakdown
+    /// 2026-12-21). Called at launch (nothing in use yet)
+    /// and from the settings clear-cache action.
+    static func clearAllTempContents() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        let items = (try? fm.contentsOfDirectory(
+            at: tmp, includingPropertiesForKeys: nil)) ?? []
+        for item in items {
+            try? fm.removeItem(at: item)
         }
     }
 
@@ -1623,15 +1634,15 @@ final class RootViewController: UIViewController {
         webView.load(request)
     }
 
-    /// Left-edge swipe = open the chat-list drawer, NOT
-    /// history back. History back cycles through every
-    /// side chat opened this session (无限套娃, device
-    /// 2026-12-21); the user wants the list (主聊天/旁聊)
-    /// to pick from, like the drawer in his screenshot.
-    /// The drawer opens from the header title pill
-    /// (hamburger + chat name, top-left). Fires once per
-    /// swipe past a clear threshold. Only when no header
-    /// pill exists (space/other page) fall back to goBack.
+    /// Left-edge swipe in a side chat = straight back to
+    /// the main chat. NOT history back (cycles every side
+    /// chat opened, 无限套娃) and NOT the chat-list drawer
+    /// either (旁聊不要拉起这个侧边栏 直接返回主聊天,
+    /// device 2026-12-21). Route: open the drawer via the
+    /// header title pill, then click its 主聊天 row as
+    /// soon as it appears (bounded one-shot checks, no
+    /// standing poll). Only when no header pill exists
+    /// (space/other page) fall back to goBack.
     @objc private func edgeBackSwiped(
         _ gesture: UIScreenEdgePanGestureRecognizer) {
         guard gesture.state == .ended else { return }
@@ -1641,6 +1652,29 @@ final class RootViewController: UIViewController {
         else { return }
         let js = """
         (function(){
+          function clickMain(){
+            var els=[].slice.call(document.querySelectorAll(
+              'button,[role="button"],a,div,span'));
+            var rows=els.filter(function(e){
+              if((e.textContent||'').trim()!=='主聊天')
+                return false;
+              var r=e.getBoundingClientRect();
+              var st=window.getComputedStyle(e);
+              return r.width>0&&r.height>=20&&r.height<=80
+                &&r.top>=0&&r.top<420
+                &&r.left>=-10&&r.right>40
+                &&r.left<window.innerWidth*0.85
+                &&st.display!=='none'
+                &&st.visibility!=='hidden'&&st.opacity!=='0';
+            }).sort(function(a,b){
+              var ra=a.getBoundingClientRect();
+              var rb=b.getBoundingClientRect();
+              return (ra.width*ra.height)-(rb.width*rb.height);
+            });
+            if(rows.length){rows[0].click();return true;}
+            return false;
+          }
+          if(clickMain())return 'main';
           var els=[].slice.call(document.querySelectorAll(
             'button,[role="button"],a,div,span'));
           var cand=els.filter(function(e){
@@ -1652,26 +1686,36 @@ final class RootViewController: UIViewController {
               &&r.top>=0&&r.top<130&&r.left>=40
               &&r.left<window.innerWidth*0.6;
           });
+          var opener=null;
           for(var i=0;i<cand.length;i++){
             var e=cand[i];
             var label=((e.getAttribute('aria-label')||'')
               +' '+(e.getAttribute('title')||'')).toLowerCase();
             if(/menu|sidebar|navigation|菜单|侧边|聊天列表/
-                .test(label)){e.click();return 'aria';}
+                .test(label)){opener=e;break;}
           }
-          var pills=cand.filter(function(e){
-            var r=e.getBoundingClientRect();
-            var t=(e.textContent||'').trim();
-            return r.width>=90&&r.width<=340
-              &&e.querySelector('svg')
-              &&t.length>0&&t.length<40;
-          }).sort(function(a,b){
-            var ra=a.getBoundingClientRect();
-            var rb=b.getBoundingClientRect();
-            return (ra.width*ra.height)-(rb.width*rb.height);
-          });
-          if(pills.length){pills[0].click();return 'pill';}
-          return 'none';
+          if(!opener){
+            var pills=cand.filter(function(e){
+              var r=e.getBoundingClientRect();
+              var t=(e.textContent||'').trim();
+              return r.width>=90&&r.width<=340
+                &&e.querySelector('svg')
+                &&t.length>0&&t.length<40;
+            }).sort(function(a,b){
+              var ra=a.getBoundingClientRect();
+              var rb=b.getBoundingClientRect();
+              return (ra.width*ra.height)-(rb.width*rb.height);
+            });
+            if(pills.length)opener=pills[0];
+          }
+          if(!opener)return 'none';
+          opener.click();
+          var tries=0;
+          var timer=setInterval(function(){
+            tries++;
+            if(clickMain()||tries>=12)clearInterval(timer);
+          },150);
+          return 'opening';
         })()
         """
         webView.evaluateJavaScript(js) { [weak self] result, _ in
@@ -3530,15 +3574,10 @@ final class ExternalLinkSettingsViewController: UITableViewController {
         store.fetchDataRecords(ofTypes: Self.cacheDataTypes) { records in
             store.removeData(ofTypes: Self.cacheDataTypes,
                              for: records) { [weak self] in
-                // Same temp dirs the launch cleanup clears.
+                // All of tmp, same as the launch cleanup:
+                // it held 1.28 GB while web data was 75 MB.
                 DispatchQueue.global(qos: .utility).async {
-                    let tmp = FileManager.default.temporaryDirectory
-                    for name in ["MuseLiteDownloads", "MuseLitePreview",
-                                 "MuseLiteUploads"] {
-                        try? FileManager.default.removeItem(
-                            at: tmp.appendingPathComponent(
-                                name, isDirectory: true))
-                    }
+                    RootViewController.clearAllTempContents()
                     DispatchQueue.main.async {
                         self?.clearingCache = false
                         self?.measureWebDataSize()
