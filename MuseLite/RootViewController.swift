@@ -1788,10 +1788,40 @@ final class RootViewController: UIViewController {
           return openDrawerThenMain()?'opening':'none';
         })()
         """
+        // Snapshot cover: the page's own route transition
+        // slides duplicated chat columns horizontally and
+        // CSS cannot stop it (JS-driven transform, device
+        // video 2026-12-21). Freeze the current page as a
+        // snapshot, navigate underneath, then slide the
+        // snapshot away like a native back gesture.
+        let snapshot = webView.snapshotView(
+            afterScreenUpdates: false)
+        if let snapshot {
+            snapshot.frame = webView.frame
+            snapshot.isUserInteractionEnabled = false
+            view.addSubview(snapshot)
+        }
         webView.evaluateJavaScript(js) { [weak self] result, _ in
             guard let self else { return }
-            if (result as? String) == "none", self.webView.canGoBack {
+            let outcome = result as? String
+            if outcome == "none", self.webView.canGoBack {
                 self.webView.goBack()
+            }
+            guard let snapshot else { return }
+            if outcome == "already" || outcome == "none" {
+                snapshot.removeFromSuperview()
+                return
+            }
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.45) {
+                UIView.animate(withDuration: 0.3, delay: 0,
+                               options: [.curveEaseOut],
+                               animations: {
+                    snapshot.transform = CGAffineTransform(
+                        translationX: snapshot.bounds.width, y: 0)
+                }, completion: { _ in
+                    snapshot.removeFromSuperview()
+                })
             }
         }
     }
