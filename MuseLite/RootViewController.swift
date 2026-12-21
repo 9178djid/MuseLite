@@ -1533,7 +1533,19 @@ final class RootViewController: UIViewController {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
+        // Native back/forward swipe OFF: muse.ai is an SPA,
+        // each side chat is a pushState entry. The native
+        // gesture slides a snapshot of the previous page
+        // while the SPA simultaneously re-renders it on
+        // popstate, so after opening several side chats the
+        // left-edge swipe stacked translucent ghost pages
+        // (device video 2026-12-21). A plain edge swipe that
+        // calls goBack() once lets the SPA render cleanly.
+        webView.allowsBackForwardNavigationGestures = false
+        let edgeBack = UIScreenEdgePanGestureRecognizer(
+            target: self, action: #selector(edgeBackSwiped(_:)))
+        edgeBack.edges = .left
+        webView.addGestureRecognizer(edgeBack)
         // No page zoom in the shell: viewport is locked
         // (maximum-scale=1) and the scroll view's own zoom is
         // capped at 1. Image zoom happens in QuickLook.
@@ -1608,6 +1620,25 @@ final class RootViewController: UIViewController {
         var request = URLRequest(url: Self.homeURL)
         request.timeoutInterval = 45
         webView.load(request)
+    }
+
+    /// Left-edge swipe = one history back, no snapshot slide.
+    /// Fires once per swipe past a clear threshold so a
+    /// hesitant half-swipe does nothing (same as native).
+    @objc private func edgeBackSwiped(
+        _ gesture: UIScreenEdgePanGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        let move = gesture.translation(in: view)
+        let speed = gesture.velocity(in: view)
+        guard move.x > 70 || (move.x > 30 && speed.x > 500)
+        else { return }
+        if webView.canGoBack {
+            webView.goBack()
+        } else {
+            // SPA entries can outlive the native list after a
+            // reload; JS history still knows them.
+            webView.evaluateJavaScript("history.back()")
+        }
     }
 
     @objc private func handleRefresh() {
