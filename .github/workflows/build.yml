@@ -89,5 +89,5 @@ jobs:
           if [ -z "$TAG" ]; then TAG="build-$(date +%Y%m%d-%H%M)"; fi
           gh release create "$TAG" MuseLite-unsigned.ipa checksum.txt \
             --title "MuseLite $TAG" \
-            --notes "Unsigned IPA. Install with Sideloadly / AltStore / TrollStore-compatible signer." \
+            --notes-file RELEASE_NOTES.md \
             --latest || gh release upload "$TAG" MuseLite-unsigned.ipa checksum.txt --clobber
