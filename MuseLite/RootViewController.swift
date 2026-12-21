@@ -1671,10 +1671,26 @@ final class RootViewController: UIViewController {
               return (ra.width*ra.height)-(rb.width*rb.height);
             });
           }
-          function clickMain(){
+          function clickMain(forceClick){
             var rows=mainRows();
-            if(rows.length){rows[0].click();return true;}
-            return false;
+            if(!rows.length)return false;
+            // Prefer routing straight to the main chat
+            // URL: clicking the row still flashes the
+            // drawer open/close (device 2026-12-21).
+            // pushState + popstate lets the SPA render
+            // the main chat with no drawer involved.
+            if(!forceClick){
+              var a=rows[0].closest?rows[0].closest('a'):null;
+              var href=a?a.getAttribute('href'):null;
+              if(href&&href.charAt(0)==='/'){
+                history.pushState({},'',href);
+                window.dispatchEvent(
+                  new PopStateEvent('popstate'));
+                return true;
+              }
+            }
+            rows[0].click();
+            return true;
           }
           // In the main chat when the header pill itself
           // says 主聊天: swipe does nothing there.
@@ -1730,7 +1746,7 @@ final class RootViewController: UIViewController {
           var tries=0;
           var timer=setInterval(function(){
             tries++;
-            if(clickMain()||tries>=12)clearInterval(timer);
+            if(clickMain(true)||tries>=12)clearInterval(timer);
           },150);
           return true;
           }
@@ -1739,12 +1755,10 @@ final class RootViewController: UIViewController {
           // 可以不闪吗). If that hidden click did not
           // navigate (URL unchanged after 700ms), fall
           // back to opening the drawer and clicking there.
-          var before=location.href;
           if(clickMain()){
             setTimeout(function(){
-              if(location.href===before&&!inMain())
-                openDrawerThenMain();
-            },700);
+              if(!inMain())openDrawerThenMain();
+            },1200);
             return 'main';
           }
           return openDrawerThenMain()?'opening':'none';
