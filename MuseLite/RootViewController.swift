@@ -1539,8 +1539,9 @@ final class RootViewController: UIViewController {
         // while the SPA simultaneously re-renders it on
         // popstate, so after opening several side chats the
         // left-edge swipe stacked translucent ghost pages
-        // (device video 2026-12-21). A plain edge swipe that
-        // calls goBack() once lets the SPA render cleanly.
+        // (device video 2026-12-21). A plain edge swipe
+        // opens the chat-list drawer instead (see
+        // edgeBackSwiped); history back cycles side chats.
         webView.allowsBackForwardNavigationGestures = false
         let edgeBack = UIScreenEdgePanGestureRecognizer(
             target: self, action: #selector(edgeBackSwiped(_:)))
@@ -1622,9 +1623,15 @@ final class RootViewController: UIViewController {
         webView.load(request)
     }
 
-    /// Left-edge swipe = one history back, no snapshot slide.
-    /// Fires once per swipe past a clear threshold so a
-    /// hesitant half-swipe does nothing (same as native).
+    /// Left-edge swipe = open the chat-list drawer, NOT
+    /// history back. History back cycles through every
+    /// side chat opened this session (无限套娃, device
+    /// 2026-12-21); the user wants the list (主聊天/旁聊)
+    /// to pick from, like the drawer in his screenshot.
+    /// The drawer opens from the header title pill
+    /// (hamburger + chat name, top-left). Fires once per
+    /// swipe past a clear threshold. Only when no header
+    /// pill exists (space/other page) fall back to goBack.
     @objc private func edgeBackSwiped(
         _ gesture: UIScreenEdgePanGestureRecognizer) {
         guard gesture.state == .ended else { return }
@@ -1632,12 +1639,46 @@ final class RootViewController: UIViewController {
         let speed = gesture.velocity(in: view)
         guard move.x > 70 || (move.x > 30 && speed.x > 500)
         else { return }
-        if webView.canGoBack {
-            webView.goBack()
-        } else {
-            // SPA entries can outlive the native list after a
-            // reload; JS history still knows them.
-            webView.evaluateJavaScript("history.back()")
+        let js = """
+        (function(){
+          var els=[].slice.call(document.querySelectorAll(
+            'button,[role="button"],a,div,span'));
+          var cand=els.filter(function(e){
+            var r=e.getBoundingClientRect();
+            var st=window.getComputedStyle(e);
+            if(st.display==='none'||st.visibility==='hidden'
+               ||st.opacity==='0')return false;
+            return r.width>0&&r.height>=28&&r.height<=70
+              &&r.top>=0&&r.top<130&&r.left>=40
+              &&r.left<window.innerWidth*0.6;
+          });
+          for(var i=0;i<cand.length;i++){
+            var e=cand[i];
+            var label=((e.getAttribute('aria-label')||'')
+              +' '+(e.getAttribute('title')||'')).toLowerCase();
+            if(/menu|sidebar|navigation|菜单|侧边|聊天列表/
+                .test(label)){e.click();return 'aria';}
+          }
+          var pills=cand.filter(function(e){
+            var r=e.getBoundingClientRect();
+            var t=(e.textContent||'').trim();
+            return r.width>=90&&r.width<=340
+              &&e.querySelector('svg')
+              &&t.length>0&&t.length<40;
+          }).sort(function(a,b){
+            var ra=a.getBoundingClientRect();
+            var rb=b.getBoundingClientRect();
+            return (ra.width*ra.height)-(rb.width*rb.height);
+          });
+          if(pills.length){pills[0].click();return 'pill';}
+          return 'none';
+        })()
+        """
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard let self else { return }
+            if (result as? String) == "none", self.webView.canGoBack {
+                self.webView.goBack()
+            }
         }
     }
 
