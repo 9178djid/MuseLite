@@ -1652,29 +1652,46 @@ final class RootViewController: UIViewController {
         else { return }
         let js = """
         (function(){
-          function clickMain(){
+          function mainRows(){
             var els=[].slice.call(document.querySelectorAll(
               'button,[role="button"],a,div,span'));
-            var rows=els.filter(function(e){
+            return els.filter(function(e){
               if((e.textContent||'').trim()!=='主聊天')
                 return false;
               var r=e.getBoundingClientRect();
-              var st=window.getComputedStyle(e);
-              return r.width>0&&r.height>=20&&r.height<=80
-                &&r.top>=0&&r.top<420
-                &&r.left>=-10&&r.right>40
-                &&r.left<window.innerWidth*0.85
-                &&st.display!=='none'
-                &&st.visibility!=='hidden'&&st.opacity!=='0';
+              // Drawer row is wide; a chat message saying
+              // 主聊天 is a narrow bubble. Width tells
+              // them apart even while the drawer is shut
+              // (off-canvas rows keep their layout size).
+              return r.width>=120&&r.height>=20&&r.height<=80
+                &&r.top>=-10&&r.top<420;
             }).sort(function(a,b){
               var ra=a.getBoundingClientRect();
               var rb=b.getBoundingClientRect();
               return (ra.width*ra.height)-(rb.width*rb.height);
             });
+          }
+          function clickMain(){
+            var rows=mainRows();
             if(rows.length){rows[0].click();return true;}
             return false;
           }
-          if(clickMain())return 'main';
+          // In the main chat when the header pill itself
+          // says 主聊天: swipe does nothing there.
+          function inMain(){
+            var head=[].slice.call(document.querySelectorAll(
+              'button,[role="button"],a,div,span'));
+            for(var h=0;h<head.length;h++){
+              var hr=head[h].getBoundingClientRect();
+              if(hr.top>=0&&hr.top<130&&hr.left>=40
+                 &&hr.width>=90&&hr.width<=340
+                 &&(head[h].textContent||'').trim()==='主聊天')
+                return true;
+            }
+            return false;
+          }
+          if(inMain())return 'already';
+          function openDrawerThenMain(){
           var els=[].slice.call(document.querySelectorAll(
             'button,[role="button"],a,div,span'));
           var cand=els.filter(function(e){
@@ -1708,14 +1725,29 @@ final class RootViewController: UIViewController {
             });
             if(pills.length)opener=pills[0];
           }
-          if(!opener)return 'none';
+          if(!opener)return false;
           opener.click();
           var tries=0;
           var timer=setInterval(function(){
             tries++;
             if(clickMain()||tries>=12)clearInterval(timer);
           },150);
-          return 'opening';
+          return true;
+          }
+          // Click the 主聊天 row while the drawer is still
+          // shut: no sidebar flash (device 2026-12-21,
+          // 可以不闪吗). If that hidden click did not
+          // navigate (URL unchanged after 700ms), fall
+          // back to opening the drawer and clicking there.
+          var before=location.href;
+          if(clickMain()){
+            setTimeout(function(){
+              if(location.href===before&&!inMain())
+                openDrawerThenMain();
+            },700);
+            return 'main';
+          }
+          return openDrawerThenMain()?'opening':'none';
         })()
         """
         webView.evaluateJavaScript(js) { [weak self] result, _ in
