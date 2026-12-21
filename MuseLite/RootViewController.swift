@@ -2030,34 +2030,6 @@ final class RootViewController: UIViewController {
             var v=(el.tagName==='TEXTAREA')?el.value:(el.innerText||'');
             if(v&&r.bottom>bestBottom){best=v;bestBottom=r.bottom;}
           });
-          if(best)return best;
-          // Stuck-send reload: the text lives in the sent
-          // bubble, not the composer (device 2026-12-21:
-          // text+video vanished on auto refresh). Climb
-          // from the 正在发送中 label to its message
-          // container and take that text as the draft.
-          var walker=document.createTreeWalker(
-            document.body,NodeFilter.SHOW_TEXT);
-          var node;
-          while((node=walker.nextNode())){
-            var v=(node.nodeValue||'').trim();
-            if(v!=='正在发送中'&&v!=='正在尝试发送'
-               &&v!=='未确认送达')continue;
-            var el=node.parentElement;
-            for(var i=0;i<4&&el;i++){
-              var t=(el.innerText||'')
-                .replace(/正在发送中|正在尝试发送|未确认送达/g,'')
-                .trim();
-              var r=el.getBoundingClientRect();
-              // Cap hard: climbing too far grabbed the
-              // whole chat into the composer (device
-              // 2026-12-21). A stuck bubble is small.
-              if(t.length>=2&&t.length<=500
-                 &&r.height<=400)return t;
-              if(t.length>500)return '';
-              el=el.parentElement;
-            }
-          }
           return best;
         })();
         """
