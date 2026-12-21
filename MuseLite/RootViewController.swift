@@ -1668,6 +1668,14 @@ final class RootViewController: UIViewController {
         else { return }
         let js = """
         (function(){
+          // Suppress the page's chat crossfade during our
+          // navigation: two chats' text overlaps translucent
+          // mid-transition (device video 2026-12-21).
+          var kill=document.createElement('style');
+          kill.textContent='*{transition:none!important;'
+            +'animation:none!important}';
+          document.head.appendChild(kill);
+          setTimeout(function(){kill.remove();},1000);
           function mainRows(){
             var els=[].slice.call(document.querySelectorAll(
               'button,[role="button"],a,div,span'));
