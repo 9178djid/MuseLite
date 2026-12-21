@@ -2247,6 +2247,8 @@ final class RootViewController: UIViewController {
         if let sheet = nav.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 28
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         present(nav, animated: true)
     }
@@ -3391,6 +3393,13 @@ final class ExternalLinkSettingsViewController: UITableViewController {
     /// clear. Nil until measured.
     private var webDataSizeText: String?
     private var clearingCache = false
+    /// Per-directory sizes (largest first) shown under the
+    /// clear-cache row. The row's web-data figure only sums
+    /// Library/WebKit + Library/Caches, but iOS reported
+    /// 868.9 MB total against 72.3 MB shown (device
+    /// 2026-12-21) — the rest lives somewhere this list
+    /// will name instead of guessing.
+    private var storageBreakdown: [(name: String, size: String)] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -3411,7 +3420,7 @@ final class ExternalLinkSettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView,
                             numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? modes.count : 1
+        section == 0 ? modes.count : 1 + storageBreakdown.count
     }
 
     override func tableView(_ tableView: UITableView,
@@ -3432,18 +3441,45 @@ final class ExternalLinkSettingsViewController: UITableViewController {
             withIdentifier: "mode", for: indexPath)
         var content = cell.defaultContentConfiguration()
         content.secondaryTextProperties.color = .secondaryLabel
+        content.textProperties.font = .systemFont(ofSize: 17)
+        content.secondaryTextProperties.font = .systemFont(ofSize: 13)
+        content.imageProperties.reservedLayoutSize =
+            CGSize(width: 30, height: 30)
+        content.imageProperties.maximumSize =
+            CGSize(width: 30, height: 30)
+        content.imageProperties.cornerRadius = 8
+        content.directionalLayoutMargins = NSDirectionalEdgeInsets(
+            top: 12, leading: 16, bottom: 12, trailing: 16)
+        func icon(_ name: String, _ color: UIColor) {
+            content.image = UIImage(
+                systemName: name,
+                withConfiguration: UIImage.SymbolConfiguration(
+                    pointSize: 15, weight: .semibold))
+            content.imageProperties.tintColor = color
+        }
         if indexPath.section == 1 {
-            content.text = clearingCache ? "正在清理…" : "清理缓存"
-            content.secondaryText = webDataSizeText.map {
-                "当前网页数据约 \($0)"
-            } ?? "清除图片、视频等网页缓存，保留登录状态"
+            if indexPath.row == 0 {
+                content.text = clearingCache ? "正在清理…" : "清理缓存"
+                content.secondaryText = webDataSizeText.map {
+                    "当前网页数据约 \($0)"
+                } ?? "清除图片、视频等网页缓存，保留登录状态"
+                icon("internaldrive", .systemOrange)
+            } else {
+                let item = storageBreakdown[indexPath.row - 1]
+                content.text = item.name
+                content.secondaryText = item.size
+                icon("folder", .systemGray)
+            }
             cell.accessoryType = .none
         } else {
             let item = modes[indexPath.row]
             content.text = item.title
             content.secondaryText = item.detail
+            icon(item.mode == .safari ? "safari" : "rectangle.on.rectangle",
+                 item.mode == .safari ? .systemBlue : .systemIndigo)
             cell.accessoryType = item.mode == ExternalLinkMode.current
                 ? .checkmark : .none
+            cell.tintColor = .systemBlue
         }
         cell.contentConfiguration = content
         return cell
@@ -3453,7 +3489,7 @@ final class ExternalLinkSettingsViewController: UITableViewController {
                             didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 1 {
-            confirmClearCache()
+            if indexPath.row == 0 { confirmClearCache() }
             return
         }
         ExternalLinkMode.current = modes[indexPath.row].mode
@@ -3530,8 +3566,38 @@ final class ExternalLinkSettingsViewController: UITableViewController {
             }
             let text = ByteCountFormatter.string(
                 fromByteCount: total, countStyle: .file)
+            // Whole-container breakdown: home subdirectories,
+            // with Library split one level deeper (that is
+            // where web data hides), largest first.
+            var entries: [(name: String, bytes: Int64)] = []
+            let home = URL(fileURLWithPath: NSHomeDirectory())
+            let top = (try? fm.contentsOfDirectory(
+                at: home, includingPropertiesForKeys: nil)) ?? []
+            for url in top {
+                if url.lastPathComponent == "Library" {
+                    let subs = (try? fm.contentsOfDirectory(
+                        at: url, includingPropertiesForKeys: nil)) ?? []
+                    for sub in subs {
+                        entries.append((
+                            "Library/" + sub.lastPathComponent,
+                            Self.directorySize(sub)))
+                    }
+                } else {
+                    entries.append((url.lastPathComponent,
+                                    Self.directorySize(url)))
+                }
+            }
+            let breakdown = entries
+                .filter { $0.bytes >= 1_000_000 }
+                .sorted { $0.bytes > $1.bytes }
+                .prefix(8)
+                .map { (name: $0.name,
+                        size: ByteCountFormatter.string(
+                            fromByteCount: $0.bytes,
+                            countStyle: .file)) }
             DispatchQueue.main.async {
                 self?.webDataSizeText = text
+                self?.storageBreakdown = Array(breakdown)
                 self?.tableView.reloadSections(
                     IndexSet(integer: 1), with: .none)
             }
@@ -3540,13 +3606,25 @@ final class ExternalLinkSettingsViewController: UITableViewController {
 
     private static func directorySize(_ url: URL) -> Int64 {
         let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir)
+        else { return 0 }
+        // Allocated size, matching what iOS storage reports.
+        func allocated(_ file: URL) -> Int64 {
+            let values = try? file.resourceValues(forKeys: [
+                .totalFileAllocatedSizeKey, .fileSizeKey])
+            return Int64(values?.totalFileAllocatedSize
+                         ?? values?.fileSize ?? 0)
+        }
+        if !isDir.boolValue { return allocated(url) }
         guard let enumerator = fm.enumerator(
-            at: url, includingPropertiesForKeys: [.fileSizeKey],
-            options: [.skipsHiddenFiles]) else { return 0 }
+            at: url,
+            includingPropertiesForKeys: [
+                .totalFileAllocatedSizeKey, .fileSizeKey],
+            options: []) else { return 0 }
         var total: Int64 = 0
         for case let file as URL in enumerator {
-            total += Int64((try? file.resourceValues(
-                forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            total += allocated(file)
         }
         return total
     }
