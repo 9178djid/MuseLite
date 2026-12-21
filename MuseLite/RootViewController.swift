@@ -1574,6 +1574,14 @@ final class RootViewController: UIViewController {
             target: self, action: #selector(edgeBackSwiped(_:)))
         edgeBack.edges = .left
         webView.addGestureRecognizer(edgeBack)
+        // Wider catch: thumb often starts a bit in from
+        // the edge and the edge recognizer never fires
+        // (frame-checked video 2026-12-21: repeated
+        // swipes, drawer only after tapping).
+        let edgePan = UIPanGestureRecognizer(
+            target: self, action: #selector(edgeBackSwiped(_:)))
+        edgePan.delegate = self
+        webView.addGestureRecognizer(edgePan)
         // No page zoom in the shell: viewport is locked
         // (maximum-scale=1) and the scroll view's own zoom is
         // capped at 1. Image zoom happens in QuickLook.
@@ -1659,13 +1667,19 @@ final class RootViewController: UIViewController {
     /// soon as it appears (bounded one-shot checks, no
     /// standing poll). Only when no header pill exists
     /// (space/other page) fall back to goBack.
+    private var edgeSwipeFired = false
+
     @objc private func edgeBackSwiped(
-        _ gesture: UIScreenEdgePanGestureRecognizer) {
-        guard gesture.state == .ended else { return }
+        _ gesture: UIPanGestureRecognizer) {
+        // Fire mid-swipe once past 40pt, not only on
+        // release: short swipes were being dropped.
+        if gesture.state == .began { edgeSwipeFired = false }
+        guard gesture.state == .changed
+                || gesture.state == .ended,
+              !edgeSwipeFired else { return }
         let move = gesture.translation(in: view)
-        let speed = gesture.velocity(in: view)
-        guard move.x > 70 || (move.x > 30 && speed.x > 500)
-        else { return }
+        guard move.x > 40, move.x > abs(move.y) else { return }
+        edgeSwipeFired = true
         let js = """
         (function(){
           function mainRows(){
@@ -1802,13 +1816,6 @@ final class RootViewController: UIViewController {
           if(inMain()){
             return openDrawerThenMain(true)?'drawer':'none';
           }
-          // Suppress the page's chat crossfade during our
-          // navigation (device video 2026-12-21).
-          var kill=document.createElement('style');
-          kill.textContent='*{transition:none!important;'
-            +'animation:none!important}';
-          document.head.appendChild(kill);
-          setTimeout(function(){kill.remove();},1000);
           if(clickMain()){
             setTimeout(function(){
               if(!inMain())openDrawerThenMain();
@@ -1818,60 +1825,10 @@ final class RootViewController: UIViewController {
           return openDrawerThenMain()?'opening':'none';
         })()
         """
-        // Snapshot cover: the page's own route transition
-        // slides duplicated chat columns horizontally and
-        // CSS cannot stop it (JS-driven transform, device
-        // video 2026-12-21). Freeze the current page as a
-        // snapshot, navigate underneath, then slide the
-        // snapshot away like a native back gesture.
-        let snapshot = webView.snapshotView(
-            afterScreenUpdates: false)
-        if let snapshot {
-            snapshot.frame = webView.frame
-            snapshot.isUserInteractionEnabled = false
-            view.addSubview(snapshot)
-        }
-        webView.evaluateJavaScript(js) { [weak self] result, _ in
-            guard let self else { return }
-            let outcome = result as? String
-            // No goBack fallback: in the main chat it
-            // returned to the previous side chat, the
-            // 无限套娃 loop (frame-checked video
-            // 2026-12-21). Doing nothing beats cycling.
-            guard let snapshot else { return }
-            if outcome == "already" || outcome == "none" {
-                snapshot.removeFromSuperview()
-                return
-            }
-            if outcome == "drawer" {
-                // Drawer list text duplicates mid-open;
-                // hold the snapshot briefly, then fade.
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + 0.6) {
-                    UIView.animate(withDuration: 0.2,
-                                   animations: {
-                        snapshot.alpha = 0
-                    }, completion: { _ in
-                        snapshot.removeFromSuperview()
-                    })
-                }
-                return
-            }
-            // 0.9s: at 0.45s the page transition was
-            // still running underneath (device video
-            // 2026-12-21, duplicated columns visible).
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + 0.9) {
-                UIView.animate(withDuration: 0.3, delay: 0,
-                               options: [.curveEaseOut],
-                               animations: {
-                    snapshot.transform = CGAffineTransform(
-                        translationX: snapshot.bounds.width, y: 0)
-                }, completion: { _ in
-                    snapshot.removeFromSuperview()
-                })
-            }
-        }
+        // No snapshot cover: the overlap frame is the
+        // page's own transition animation; let it play
+        // naturally (user call 2026-12-21).
+        webView.evaluateJavaScript(js, completionHandler: nil)
     }
 
     @objc private func handleRefresh() {
@@ -2087,11 +2044,17 @@ final class RootViewController: UIViewController {
             if(v!=='正在发送中'&&v!=='正在尝试发送'
                &&v!=='未确认送达')continue;
             var el=node.parentElement;
-            for(var i=0;i<6&&el;i++){
+            for(var i=0;i<4&&el;i++){
               var t=(el.innerText||'')
                 .replace(/正在发送中|正在尝试发送|未确认送达/g,'')
                 .trim();
-              if(t.length>=2&&t.length<=4000)return t;
+              var r=el.getBoundingClientRect();
+              // Cap hard: climbing too far grabbed the
+              // whole chat into the composer (device
+              // 2026-12-21). A stuck bubble is small.
+              if(t.length>=2&&t.length<=500
+                 &&r.height<=400)return t;
+              if(t.length>500)return '';
               el=el.parentElement;
             }
           }
@@ -2474,6 +2437,21 @@ final class RootViewController: UIViewController {
 }
 
 // MARK: - WKNavigationDelegate
+
+extension RootViewController: UIGestureRecognizerDelegate {
+    // Wide edge pan only starts within 36pt of the left
+    // edge moving right; elsewhere scrolling wins.
+    func gestureRecognizerShouldBegin(
+        _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let start = gestureRecognizer.location(in: view)
+        guard start.x < 36 else { return false }
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let v = pan.velocity(in: view)
+            return v.x > abs(v.y)
+        }
+        return true
+    }
+}
 
 extension RootViewController: WKNavigationDelegate {
 
