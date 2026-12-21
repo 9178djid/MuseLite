@@ -1698,11 +1698,17 @@ final class RootViewController: UIViewController {
             if(!forceClick){
               var a=rows[0].closest?rows[0].closest('a'):null;
               var href=a?a.getAttribute('href'):null;
-              if(href&&href.charAt(0)==='/'){
-                history.pushState({},'',href);
-                window.dispatchEvent(
-                  new PopStateEvent('popstate'));
-                return true;
+              if(href){
+                try{
+                  var u=new URL(href,location.origin);
+                  if(u.origin===location.origin){
+                    history.pushState({},'',
+                      u.pathname+u.search);
+                    window.dispatchEvent(
+                      new PopStateEvent('popstate'));
+                    return true;
+                  }
+                }catch(e){}
               }
             }
             rows[0].click();
@@ -1715,16 +1721,25 @@ final class RootViewController: UIViewController {
           // the side chat, 无限套娃).
           function inMain(){
             var rows=mainRows();
+            var path=null;
             if(rows.length){
               var a=rows[0].closest?rows[0].closest('a'):null;
               var href=a?a.getAttribute('href'):null;
               if(href){
-                var path=href.split('?')[0].split('#')[0];
-                if(location.pathname===path)return true;
-                if(path!=='/'&&location.pathname
-                    .indexOf(path)===0)return false;
+                try{
+                  path=new URL(href,location.origin)
+                    .pathname;
+                  localStorage.setItem(
+                    'museliteMainPath',path);
+                }catch(e){}
               }
             }
+            if(!path){
+              try{path=localStorage.getItem(
+                'museliteMainPath');}catch(e){}
+            }
+            if(path&&location.pathname===path)return true;
+            if(path)return false;
             var head=[].slice.call(document.querySelectorAll(
               'button,[role="button"],a,div,span'));
             for(var h=0;h<head.length;h++){
@@ -1819,17 +1834,34 @@ final class RootViewController: UIViewController {
         webView.evaluateJavaScript(js) { [weak self] result, _ in
             guard let self else { return }
             let outcome = result as? String
-            if outcome == "none", self.webView.canGoBack {
-                self.webView.goBack()
-            }
+            // No goBack fallback: in the main chat it
+            // returned to the previous side chat, the
+            // 无限套娃 loop (frame-checked video
+            // 2026-12-21). Doing nothing beats cycling.
             guard let snapshot else { return }
-            if outcome == "already" || outcome == "none"
-                || outcome == "drawer" {
+            if outcome == "already" || outcome == "none" {
                 snapshot.removeFromSuperview()
                 return
             }
+            if outcome == "drawer" {
+                // Drawer list text duplicates mid-open;
+                // hold the snapshot briefly, then fade.
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.6) {
+                    UIView.animate(withDuration: 0.2,
+                                   animations: {
+                        snapshot.alpha = 0
+                    }, completion: { _ in
+                        snapshot.removeFromSuperview()
+                    })
+                }
+                return
+            }
+            // 0.9s: at 0.45s the page transition was
+            // still running underneath (device video
+            // 2026-12-21, duplicated columns visible).
             DispatchQueue.main.asyncAfter(
-                deadline: .now() + 0.45) {
+                deadline: .now() + 0.9) {
                 UIView.animate(withDuration: 0.3, delay: 0,
                                options: [.curveEaseOut],
                                animations: {
