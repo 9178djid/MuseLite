@@ -819,7 +819,14 @@ final class RootViewController: UIViewController {
           if(window.__museliteStuckWatch){return;}
           window.__museliteStuckWatch=true;
           var markers={'未确认送达':1,'未送达':1,'正在尝试发送':1,
-            'Not delivered':1,'Trying to send':1,'Failed to send':1};
+            '正在发送中':1,
+            'Not delivered':1,'Trying to send':1,'Failed to send':1,
+            'Sending':1};
+          // 正在发送中 is also the normal label while a video
+          // uploads, so it gets a long fuse: a 3.5MB clip stuck
+          // on it forever (device 2026-12-21, had to kill the
+          // app) is wedged, but a big upload needs its time.
+          var slowMarkers={'正在发送中':1,'Sending':1};
           var redMarkers={'未确认送达':1,'未送达':1,
             'Not delivered':1,'Failed to send':1};
           var tracking=null, timers=[], reloadAsked=false;
@@ -920,7 +927,9 @@ final class RootViewController: UIViewController {
           }
           function arm(el){
             tracking=el;
-            timers.push(setTimeout(function(){check(0);},10000));
+            var slow=slowMarkers[(el.textContent||'').trim()];
+            timers.push(setTimeout(function(){check(0);},
+              slow?75000:10000));
           }
           var obs=new MutationObserver(function(muts){
             if(tracking){return;}
