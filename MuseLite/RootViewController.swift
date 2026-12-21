@@ -818,6 +818,7 @@ final class RootViewController: UIViewController {
         (function(){
           if(window.__museliteStuckWatch){return;}
           window.__museliteStuckWatch=true;
+          window.__museliteStuckOff=\(StuckRecovery.enabled ? "false" : "true");
           var markers={'未确认送达':1,'未送达':1,'正在尝试发送':1,
             '正在发送中':1,
             'Not delivered':1,'Trying to send':1,'Failed to send':1,
@@ -931,6 +932,7 @@ final class RootViewController: UIViewController {
             return null;
           }
           function arm(el){
+            if(window.__museliteStuckOff){return;}
             tracking=el;
             var slow=slowMarkers[(el.textContent||'').trim()];
             timers.push(setTimeout(function(){check(0);},
@@ -2346,6 +2348,11 @@ final class RootViewController: UIViewController {
 
     private func openNativeSettings() {
         let settings = ExternalLinkSettingsViewController()
+        settings.onStuckRecoveryToggle = { [weak self] enabled in
+            self?.webView.evaluateJavaScript(
+                "window.__museliteStuckOff=\(enabled ? "false" : "true")",
+                completionHandler: nil)
+        }
         let nav = UINavigationController(rootViewController: settings)
         nav.modalPresentationStyle = .pageSheet
         if let sheet = nav.sheetPresentationController {
@@ -3479,7 +3486,24 @@ enum ExternalLinkMode: String {
     }
 }
 
+/// Stuck-send auto recovery on/off (settings switch, user
+/// 2026-12-21). Default on; read when the watchdog script
+/// is injected and pushed live on toggle.
+enum StuckRecovery {
+    private static let key = "muselite.stuckRecovery"
+    static var enabled: Bool {
+        get {
+            UserDefaults.standard.object(forKey: key) == nil
+                || UserDefaults.standard.bool(forKey: key)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+}
+
 final class ExternalLinkSettingsViewController: UITableViewController {
+
+    /// Called on toggle so the page flag updates immediately.
+    var onStuckRecoveryToggle: ((Bool) -> Void)?
 
     private let modes: [(mode: ExternalLinkMode, title: String, detail: String)] = [
         (.safari, "Safari 应用", "跳出 MuseLite，在 Safari 打开（装了对应 App 时 iOS 可能跳该 App）"),
@@ -3520,23 +3544,32 @@ final class ExternalLinkSettingsViewController: UITableViewController {
         dismiss(animated: true)
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    override func numberOfSections(in tableView: UITableView) -> Int { 3 }
 
     override func tableView(_ tableView: UITableView,
                             numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? modes.count : 1 + storageBreakdown.count
+        switch section {
+        case 0: return modes.count
+        case 1: return 1
+        default: return 1 + storageBreakdown.count
+        }
     }
 
     override func tableView(_ tableView: UITableView,
                             titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? "外链打开方式" : "存储"
+        ["外链打开方式", "自动恢复", "存储"][section]
     }
 
     override func tableView(_ tableView: UITableView,
                             titleForFooterInSection section: Int) -> String? {
-        section == 0
-            ? "点 GitHub 等外部链接时用哪种方式打开。空间内部跳转、登录和附件下载不受影响。"
-            : "清理只删图片、视频等网页缓存，保留登录状态和本地数据；之后打开聊天时图片会重新加载。"
+        switch section {
+        case 0:
+            return "点 GitHub 等外部链接时用哪种方式打开。空间内部跳转、登录和附件下载不受影响。"
+        case 1:
+            return "消息或视频卡在发送中约 30 秒时自动刷新页面恢复（草稿保留，附件需重新选）。关掉则完全不干预，卡住只能杀后台重进。"
+        default:
+            return "清理只删图片、视频等网页缓存，保留登录状态和本地数据；之后打开聊天时图片会重新加载。"
+        }
     }
 
     override func tableView(_ tableView: UITableView,
@@ -3561,7 +3594,21 @@ final class ExternalLinkSettingsViewController: UITableViewController {
                     pointSize: 15, weight: .semibold))
             content.imageProperties.tintColor = color
         }
+        cell.accessoryView = nil
+        cell.selectionStyle = .default
         if indexPath.section == 1 {
+            content.text = "卡发送自动恢复"
+            content.secondaryText = "卡约 30 秒自动刷新，不用杀后台"
+            icon("arrow.clockwise", .systemGreen)
+            let toggle = UISwitch()
+            toggle.isOn = StuckRecovery.enabled
+            toggle.addTarget(self,
+                             action: #selector(stuckRecoveryToggled(_:)),
+                             for: .valueChanged)
+            cell.accessoryView = toggle
+            cell.accessoryType = .none
+            cell.selectionStyle = .none
+        } else if indexPath.section == 2 {
             if indexPath.row == 0 {
                 content.text = clearingCache ? "正在清理…" : "清理缓存"
                 content.secondaryText = webDataSizeText.map {
@@ -3592,7 +3639,8 @@ final class ExternalLinkSettingsViewController: UITableViewController {
     override func tableView(_ tableView: UITableView,
                             didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == 1 {
+        if indexPath.section == 1 { return }
+        if indexPath.section == 2 {
             if indexPath.row == 0 { confirmClearCache() }
             return
         }
@@ -3626,9 +3674,14 @@ final class ExternalLinkSettingsViewController: UITableViewController {
         present(alert, animated: true)
     }
 
+    @objc private func stuckRecoveryToggled(_ toggle: UISwitch) {
+        StuckRecovery.enabled = toggle.isOn
+        onStuckRecoveryToggle?(toggle.isOn)
+    }
+
     private func clearCache() {
         clearingCache = true
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
         URLCache.shared.removeAllCachedResponses()
         let store = WKWebsiteDataStore.default()
         store.fetchDataRecords(ofTypes: Self.cacheDataTypes) { records in
@@ -3698,7 +3751,7 @@ final class ExternalLinkSettingsViewController: UITableViewController {
                 self?.webDataSizeText = text
                 self?.storageBreakdown = Array(breakdown)
                 self?.tableView.reloadSections(
-                    IndexSet(integer: 1), with: .none)
+                    IndexSet(integer: 2), with: .none)
             }
         }
     }
