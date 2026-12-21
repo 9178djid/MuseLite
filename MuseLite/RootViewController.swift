@@ -1668,14 +1668,6 @@ final class RootViewController: UIViewController {
         else { return }
         let js = """
         (function(){
-          // Suppress the page's chat crossfade during our
-          // navigation: two chats' text overlaps translucent
-          // mid-transition (device video 2026-12-21).
-          var kill=document.createElement('style');
-          kill.textContent='*{transition:none!important;'
-            +'animation:none!important}';
-          document.head.appendChild(kill);
-          setTimeout(function(){kill.remove();},1000);
           function mainRows(){
             var els=[].slice.call(document.querySelectorAll(
               'button,[role="button"],a,div,span'));
@@ -1716,9 +1708,23 @@ final class RootViewController: UIViewController {
             rows[0].click();
             return true;
           }
-          // In the main chat when the header pill itself
-          // says 主聊天: swipe does nothing there.
+          // In the main chat when the URL path equals the
+          // 主聊天 row's href path. Header-pill text is
+          // unreliable (avatar/name pill, device
+          // 2026-12-21: main-chat swipe cycled back to
+          // the side chat, 无限套娃).
           function inMain(){
+            var rows=mainRows();
+            if(rows.length){
+              var a=rows[0].closest?rows[0].closest('a'):null;
+              var href=a?a.getAttribute('href'):null;
+              if(href){
+                var path=href.split('?')[0].split('#')[0];
+                if(location.pathname===path)return true;
+                if(path!=='/'&&location.pathname
+                    .indexOf(path)===0)return false;
+              }
+            }
             var head=[].slice.call(document.querySelectorAll(
               'button,[role="button"],a,div,span'));
             for(var h=0;h<head.length;h++){
@@ -1730,8 +1736,7 @@ final class RootViewController: UIViewController {
             }
             return false;
           }
-          if(inMain())return 'already';
-          function openDrawerThenMain(){
+          function openDrawerThenMain(onlyDrawer){
           var els=[].slice.call(document.querySelectorAll(
             'button,[role="button"],a,div,span'));
           var cand=els.filter(function(e){
@@ -1767,6 +1772,7 @@ final class RootViewController: UIViewController {
           }
           if(!opener)return false;
           opener.click();
+          if(onlyDrawer)return true;
           var tries=0;
           var timer=setInterval(function(){
             tries++;
@@ -1774,11 +1780,20 @@ final class RootViewController: UIViewController {
           },150);
           return true;
           }
-          // Click the 主聊天 row while the drawer is still
-          // shut: no sidebar flash (device 2026-12-21,
-          // 可以不闪吗). If that hidden click did not
-          // navigate (URL unchanged after 700ms), fall
-          // back to opening the drawer and clicking there.
+          // In the main chat, edge swipe opens the drawer
+          // (first-open main chat could not pull it up,
+          // device 2026-12-21). In a side chat it routes
+          // straight to the main chat.
+          if(inMain()){
+            return openDrawerThenMain(true)?'drawer':'none';
+          }
+          // Suppress the page's chat crossfade during our
+          // navigation (device video 2026-12-21).
+          var kill=document.createElement('style');
+          kill.textContent='*{transition:none!important;'
+            +'animation:none!important}';
+          document.head.appendChild(kill);
+          setTimeout(function(){kill.remove();},1000);
           if(clickMain()){
             setTimeout(function(){
               if(!inMain())openDrawerThenMain();
@@ -1808,7 +1823,8 @@ final class RootViewController: UIViewController {
                 self.webView.goBack()
             }
             guard let snapshot else { return }
-            if outcome == "already" || outcome == "none" {
+            if outcome == "already" || outcome == "none"
+                || outcome == "drawer" {
                 snapshot.removeFromSuperview()
                 return
             }
@@ -2025,6 +2041,28 @@ final class RootViewController: UIViewController {
             var v=(el.tagName==='TEXTAREA')?el.value:(el.innerText||'');
             if(v&&r.bottom>bestBottom){best=v;bestBottom=r.bottom;}
           });
+          if(best)return best;
+          // Stuck-send reload: the text lives in the sent
+          // bubble, not the composer (device 2026-12-21:
+          // text+video vanished on auto refresh). Climb
+          // from the 正在发送中 label to its message
+          // container and take that text as the draft.
+          var walker=document.createTreeWalker(
+            document.body,NodeFilter.SHOW_TEXT);
+          var node;
+          while((node=walker.nextNode())){
+            var v=(node.nodeValue||'').trim();
+            if(v!=='正在发送中'&&v!=='正在尝试发送'
+               &&v!=='未确认送达')continue;
+            var el=node.parentElement;
+            for(var i=0;i<6&&el;i++){
+              var t=(el.innerText||'')
+                .replace(/正在发送中|正在尝试发送|未确认送达/g,'')
+                .trim();
+              if(t.length>=2&&t.length<=4000)return t;
+              el=el.parentElement;
+            }
+          }
           return best;
         })();
         """
@@ -2773,10 +2811,10 @@ extension RootViewController: WKScriptMessageHandler {
             return
         }
         guard message.name == "museliteRecovery" else { return }
-        // The injected script already waited ~35s and kicked the
-        // socket once. Reload at most once per 5 minutes so a
-        // false-positive marker can never loop reloads.
-        guard Date().timeIntervalSince(lastStuckReloadAt) > 300 else { return }
+        // Reload at most once per 45s: the old 5-minute
+        // throttle swallowed the second stuck upload right
+        // after a recovery refresh (device 2026-12-21).
+        guard Date().timeIntervalSince(lastStuckReloadAt) > 45 else { return }
         lastStuckReloadAt = Date()
         reloadPreservingDraft()
     }
