@@ -19,6 +19,7 @@ final class RootViewController: UIViewController {
     private static let safariUA = "Version/17.0 Mobile/15E148 Safari/604.1"
 
     private var webView: WKWebView!
+    private var popupController: UIViewController?
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let refreshControl = UIRefreshControl()
     private var progressObservation: NSKeyValueObservation?
@@ -831,7 +832,6 @@ final class RootViewController: UIViewController {
           var redMarkers={'未确认送达':1,'未送达':1,
             'Not delivered':1,'Failed to send':1};
           var tracking=null, timers=[], reloadAsked=false;
-          function clearTimers(){timers.forEach(clearTimeout);timers=[];}
           function candidate(el){
             if(!el||el.nodeType!==1||el.childElementCount>0){return false;}
             var text=(el.textContent||'').trim();
@@ -2661,15 +2661,67 @@ extension RootViewController: WKUIDelegate {
             // A space opening its own host stays in-app too. Anything
             // else -- a tapped GitHub link, say -- leaves the app and
             // opens in Safari via openExternally.
-            if isMuse || scheme == "blob" || scheme == "data" || scheme == "about"
+            if scheme == "blob" || scheme == "data" || scheme == "about"
                 || (!host.isEmpty && host == sourceHost)
-                || (sourceIsMuse && navigationAction.navigationType != .linkActivated) {
+                || (sourceIsMuse && navigationAction.navigationType != .linkActivated
+                    && !isMuse) {
                 webView.load(navigationAction.request)
-            } else {
-                openExternally(url)
+                return nil
             }
+            if isMuse {
+                // Real popup for OAuth/connect flows (Gmail
+                // connect went blank 2026-12-23): loading
+                // auth into the main web view kills the
+                // opener page the flow posts back to.
+                let popup = WKWebView(frame: .zero,
+                                      configuration: configuration)
+                popup.navigationDelegate = self
+                popup.uiDelegate = self
+                popup.customUserAgent = Self.safariUA
+                let holder = UIViewController()
+                holder.view.backgroundColor = .systemBackground
+                popup.translatesAutoresizingMaskIntoConstraints = false
+                holder.view.addSubview(popup)
+                NSLayoutConstraint.activate([
+                    popup.topAnchor.constraint(
+                        equalTo: holder.view.safeAreaLayoutGuide.topAnchor),
+                    popup.bottomAnchor.constraint(
+                        equalTo: holder.view.bottomAnchor),
+                    popup.leadingAnchor.constraint(
+                        equalTo: holder.view.leadingAnchor),
+                    popup.trailingAnchor.constraint(
+                        equalTo: holder.view.trailingAnchor)
+                ])
+                let close = UIButton(type: .system)
+                close.setTitle("关闭", for: .normal)
+                close.translatesAutoresizingMaskIntoConstraints = false
+                close.addAction(UIAction { [weak self] _ in
+                    self?.popupController?.dismiss(animated: true)
+                    self?.popupController = nil
+                }, for: .touchUpInside)
+                holder.view.addSubview(close)
+                NSLayoutConstraint.activate([
+                    close.topAnchor.constraint(
+                        equalTo: holder.view.safeAreaLayoutGuide.topAnchor,
+                        constant: 4),
+                    close.trailingAnchor.constraint(
+                        equalTo: holder.view.trailingAnchor, constant: -16)
+                ])
+                holder.modalPresentationStyle = .pageSheet
+                popupController = holder
+                present(holder, animated: true)
+                return popup
+            }
+            openExternally(url)
         }
         return nil
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView !== self.webView {
+            popupController?.dismiss(animated: true)
+            popupController = nil
+        }
     }
 
     func webView(_ webView: WKWebView,
@@ -3368,7 +3420,7 @@ final class AttachMenuView: UIView, UIGestureRecognizerDelegate {
         stack.addArrangedSubview(makeRow(icon: "photo.on.rectangle", title: "照片", choice: .photos))
         stack.addArrangedSubview(makeRow(icon: "doc", title: "文件", choice: .files))
         stack.addArrangedSubview(makeRow(icon: "gauge.with.dots.needle.50percent", title: "额度", choice: .quota))
-        stack.addArrangedSubview(makeRow(icon: "gearshape", title: "设置", choice: .settings))
+        stack.addArrangedSubview(makeRow(icon: "gearshape", title: "Muse lite设置", choice: .settings))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -3589,7 +3641,7 @@ final class ExternalLinkSettingsViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "设置"
+        title = "Muse lite设置"
         navigationItem.rightBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .done, target: self,
             action: #selector(doneTapped))
