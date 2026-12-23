@@ -2531,6 +2531,19 @@ extension RootViewController: WKNavigationDelegate {
             openExternally(url)
             decisionHandler(.cancel); return
         }
+        // Connector OAuth (Gmail etc.) blanks inside WKWebView: Google
+        // blocks embedded-webview sign-in. Hand the connect flow to
+        // SFSafariViewController instead; the connection is server-side
+        // account state, so no cookie needs to come back here.
+        let path = url.path.lowercased()
+        if navigationAction.targetFrame?.isMainFrame == true
+            && ((isMuse && (path.contains("/connectors/connect/")
+                            || path.contains("/connect/")))
+                || host == "accounts.google.com") {
+            let safari = SFSafariViewController(url: url)
+            present(safari, animated: true)
+            decisionHandler(.cancel); return
+        }
         if isMuse || isAuthHelper || navigationAction.targetFrame != nil {
             decisionHandler(.allow); return
         }
