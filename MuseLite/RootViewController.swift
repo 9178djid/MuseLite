@@ -2541,7 +2541,21 @@ extension RootViewController: WKNavigationDelegate {
                             || path.contains("/connect/")))
                 || host == "accounts.google.com") {
             let safari = SFSafariViewController(url: url)
-            present(safari, animated: true)
+            // The connect flow often arrives inside the popup sheet;
+            // presenting from root while that sheet is up fails
+            // silently and leaves the popup blank. Dismiss it first.
+            if let popup = popupController {
+                popupController = nil
+                popup.dismiss(animated: false) { [weak self] in
+                    DispatchQueue.main.async {
+                        self?.present(safari, animated: true)
+                    }
+                }
+            } else if let top = presentedViewController {
+                top.present(safari, animated: true)
+            } else {
+                present(safari, animated: true)
+            }
             decisionHandler(.cancel); return
         }
         if isMuse || isAuthHelper || navigationAction.targetFrame != nil {
